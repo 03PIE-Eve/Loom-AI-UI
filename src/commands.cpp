@@ -32,6 +32,7 @@ void Workbench::installCompletions(QVBoxLayout* stack)
             options = {{"new", tr("/new　新建会话")}, {"sessions", tr("/sessions　搜索已有会话")},
                        {"model", tr("/model　模型设置…")}};
             if (!turns_.isEmpty()) options.append({"find", tr("/find　目录与查找")});
+            if (canLaunchWorkflow()) options.append({"workflow", tr("/workflow　运行工作流…")});
             if ((summaryState_.available || !summaryState_.activeText.isEmpty()) &&
                 !selected_.isEmpty() && activeRun_.isEmpty()) options.append({"compact", tr("/compact　会话摘要…")});
             if (agent_) options.append({"direct", tr("/direct　直接问答")});
@@ -84,6 +85,11 @@ bool Workbench::runExactCommand(const QString& input)
         if (openSummary()) editor_->clear();
         return true;
     }
+    if (name == "workflow") {
+        if (canLaunchWorkflow()) { editor_->clear(); launchWorkflow(); }
+        else showError(tr("当前无法运行工作流。"));
+        return true;
+    }
     if (builtins.contains(name)) {
         editor_->clear();
         runCommand(name);
@@ -113,6 +119,7 @@ void Workbench::runCommand(const QString& action)
     if (action == "new") sidebar_->createSession();
     else if (action == "sessions") { setSidebar(true, false); sidebar_->focusSearch(); }
     else if (action == "model") openSettings();
+    else if (action == "workflow" && canLaunchWorkflow()) launchWorkflow();
     else if (action == "attach" && acceptsAttachment()) chooseDocument();
     else if (action.startsWith("excerpt:") && acceptsAttachment()) chooseExcerpt(action.mid(8));
     else if (action.startsWith("preset:")) choosePreset(action.mid(7));

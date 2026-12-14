@@ -10,6 +10,7 @@
 #include <QMenu>
 #include <QPainter>
 #include <QScrollBar>
+#include <QStandardPaths>
 #include <QStyledItemDelegate>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -149,7 +150,9 @@ void Sidebar::activate(QListWidgetItem* item)
     if (!id.isEmpty() && id != selected_) dispatch_({Action::Select, id, {}});
     const auto key = item->data(workspaceHeader).toString();
     if (!key.isEmpty() && query().isEmpty()) {
-        if (!collapsed_.remove(key)) collapsed_.insert(key);
+        auto& collapsed = catalogSettings_.collapsed;
+        if (!collapsed.remove(key)) collapsed.insert(key);
+        saveCatalog();
         QTimer::singleShot(0, this, &Sidebar::populate);
     }
 }
@@ -157,25 +160,58 @@ void Sidebar::activate(QListWidgetItem* item)
 void Sidebar::resetCatalog()
 {
     filter_.reset();
-    collapsed_.clear();
+    archived_ = false;
     search_->clear();
-    setManual(false);
+    populate();
+}
+
+void Sidebar::saveCatalog()
+{
+    if (!history_.isEmpty() && !catalogSettings_.save(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation), history_))
+        qWarning("Loom AI UI: could not save catalog settings");
+}
+
+void Sidebar::setCatalog(const QString& historyId, const QVector<ports::SessionRow>& catalog)
+{
+    const bool changed = history_ != historyId;
+    if (!changed && sameRows(catalog_, catalog, [](const auto& a, const auto& b) {
+        return a.id == b.id && a.workspaceId == b.workspaceId && a.pinned == b.pinned &&
+               a.archived == b.archived && a.sourceConversationId == b.sourceConversationId;
+    })) return;
+    QSet<QString> pinned;
+    if (changed) {
+        history_ = historyId;
+        catalogSettings_ = CatalogSettings::read(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation), history_);
+    } else {
+        for (const auto& row : catalog_) if (row.pinned) pinned.insert(row.id);
+    }
+    catalog_ = catalog;
+    auto& order = catalogSettings_.order;
+    bool dirty = order.reconcile(catalog_);
+    if (!changed && order.manual()) {
+        for (const auto& row : catalog_)
+            if (row.pinned && !pinned.contains(row.id)) dirty |= order.promotePinned(row.id);
+    }
+    if (dirty) saveCatalog();
+    populate();
 }
 
 void Sidebar::setManual(bool manual)
 {
-    order_.clear();
-    manual_ = manual;
-    if (manual_)
-        for (const auto& row : rows_) order_.append(row.id);
+    catalogSettings_.order = SessionCatalogOrder();
+    if (manual) catalogSettings_.order.startManual(history_.isEmpty() ? rows_ : catalog_);
+    saveCatalog();
     populate();
 }
 
 void Sidebar::sortSessions(const QString& source, const QString& target, bool before)
 {
-    if (!manual_ || !query().isEmpty() || source == target || !order_.contains(source) || !order_.contains(target)) return;
-    order_.removeAll(source);
-    order_.insert(order_.indexOf(target) + (before ? 0 : 1), source);
+    if (!catalogSettings_.order.manual() || !query().isEmpty()) return;
+    QVector<ports::SessionRow> visible;
+    for (const auto& row : rows_)
+        if (row.archived == archived_ && (!filter_ || row.workspaceId == *filter_)) visible.append(row);
+    if (!catalogSettings_.order.move(visible, catalogSettings_.layout == Layout::Flat, source, target, before)) return;
+    saveCatalog();
     populate();
 }
 
@@ -216,11 +252,7 @@ void Sidebar::render(const ports::SessionSnapshot& state)
     selected_ = state.selectedId;
     if (filter_ && !filter_->isEmpty() && std::none_of(workspaces_.cbegin(), workspaces_.cend(),
         [this](const auto& space) { return space.id == *filter_; })) filter_.reset();
-    if (manual_) {
-        QSet<QString> known(order_.cbegin(), order_.cend());
-        for (const auto& row : rows_)
-            if (!known.contains(row.id)) order_.append(row.id);
-    }
+    if (history_.isEmpty() && query().isEmpty()) catalogSettings_.order.reconcile(rows_);
     populate();
 }
 
@@ -228,15 +260,9 @@ void Sidebar::populate()
 {
     const auto previous = list_->verticalScrollBar()->value();
     list_->clear();
-    auto ordered = rows_;
-    if (manual_) {
-        QHash<QString, int> rank;
-        for (int i = 0; i < order_.size(); ++i) rank.insert(order_[i], i);
-        std::stable_sort(ordered.begin(), ordered.end(), [&rank](const auto& a, const auto& b) {
-            return rank.value(a.id) < rank.value(b.id);
-        });
-    }
-    list_->setDragDropMode(manual_ && query().isEmpty() ? QAbstractItemView::InternalMove : QAbstractItemView::NoDragDrop);
+    const auto ordered = catalogSettings_.order.visibleOrder(rows_, catalogSettings_.layout == Layout::Flat);
+    list_->setDragDropMode(catalogSettings_.order.manual() && query().isEmpty()
+                           ? QAbstractItemView::InternalMove : QAbstractItemView::NoDragDrop);
     auto heading = [this](const QString& title, const QString& key = {}, int depth = 0) {
         auto* item = new QListWidgetItem(title, list_);
         item->setSizeHint(QSize(1, list_->fontMetrics().height() + 10));
@@ -244,7 +270,7 @@ void Sidebar::populate()
         if (!key.isEmpty()) {
             item->setData(workspaceHeader, key);
             item->setData(depthRole, depth);
-            item->setData(collapsedRole, collapsed_.contains(key) && query().isEmpty());
+            item->setData(collapsedRole, catalogSettings_.collapsed.contains(key) && query().isEmpty());
         }
         auto font = list_->font();
         font.setPointSizeF(qMax(8.0, font.pointSizeF() - 1.0));
@@ -280,10 +306,10 @@ void Sidebar::populate()
         group(tr("已归档"), "archive", 0, [](const auto& row) { return row.archived; });
     } else {
         group(tr("置顶"), "pinned", 0, [](const auto& row) { return !row.archived && row.pinned; });
-        if (mode_ != Layout::Flat) {
+        if (catalogSettings_.layout != Layout::Flat) {
             QVector<CatalogWorkspace> roots;
             for (const auto& space : workspaces_) roots.append({space.id, space.rootPath});
-            const auto parents = mode_ == Layout::Tree && !filter_ ? workspaceCatalogParents(roots) : QHash<QString, QString>();
+            const auto parents = catalogSettings_.layout == Layout::Tree && !filter_ ? workspaceCatalogParents(roots) : QHash<QString, QString>();
             QSet<QString> visible;
             for (const auto& row : ordered) {
                 if (row.archived || row.pinned || (filter_ && row.workspaceId != *filter_)) continue;
@@ -293,7 +319,7 @@ void Sidebar::populate()
                 for (const auto& space : workspaces_) {
                     if (!visible.contains(space.id) || parents.value(space.id) != parent) continue;
                     heading(space.name, space.id, depth);
-                    if (collapsed_.contains(space.id) && query().isEmpty()) continue;
+                    if (catalogSettings_.collapsed.contains(space.id) && query().isEmpty()) continue;
                     group({}, "workspace:" + space.id, depth, [&](const auto& row) {
                         return !row.archived && !row.pinned && row.workspaceId == space.id;
                     });
@@ -303,7 +329,7 @@ void Sidebar::populate()
             appendChildren({}, 0);
         }
         group(tr("最近会话"), "recent", 0, [this](const auto& row) {
-            return !row.archived && !row.pinned && (mode_ == Layout::Flat || row.workspaceId.isEmpty());
+            return !row.archived && !row.pinned && (catalogSettings_.layout == Layout::Flat || row.workspaceId.isEmpty());
         });
     }
     if (!list_->count()) heading(!query().isEmpty() ? tr("没有匹配的会话") :
@@ -333,7 +359,7 @@ void Sidebar::contextMenu(const ports::SessionRow& row, QPoint global)
             dispatch_({Action::Select, id, {}});
         })->setObjectName("LoomAiSourceSession");
     }
-    if (manual_ && query().isEmpty()) {
+    if (catalogSettings_.order.manual() && query().isEmpty()) {
         for (int i = 0; i < list_->count(); ++i) {
             auto* item = list_->item(i);
             if (item->data(Qt::UserRole).toString() != row.id) continue;
@@ -373,19 +399,19 @@ void Sidebar::manage()
     menu->setAttribute(Qt::WA_DeleteOnClose);
     auto* layout = menu->addMenu(tr("列表视图"));
     auto mode = [this, layout](const QString& label, Layout value, const char* name) {
-        auto* action = layout->addAction(label, this, [this, value] { mode_ = value; populate(); });
+        auto* action = layout->addAction(label, this, [this, value] { catalogSettings_.layout = value; saveCatalog(); populate(); });
         action->setObjectName(name);
         action->setCheckable(true);
-        action->setChecked(mode_ == value);
+        action->setChecked(catalogSettings_.layout == value);
     };
     mode(tr("平铺"), Layout::Flat, "LoomAiFlat");
     mode(tr("按工作区"), Layout::Workspace, "LoomAiGrouped");
     mode(tr("按工作区树"), Layout::Tree, "LoomAiTree");
     layout->addSeparator();
-    auto* manual = layout->addAction(tr("手动排序"), this, [this] { setManual(!manual_); });
+    auto* manual = layout->addAction(tr("手动排序"), this, [this] { setManual(!catalogSettings_.order.manual()); });
     manual->setObjectName("LoomAiManualOrder");
     manual->setCheckable(true);
-    manual->setChecked(manual_);
+    manual->setChecked(catalogSettings_.order.manual());
     manual->setEnabled(query().isEmpty());
     auto* scope = menu->addMenu(tr("筛选工作区"));
     auto filter = [this, scope](const QString& label, std::optional<QString> id) {

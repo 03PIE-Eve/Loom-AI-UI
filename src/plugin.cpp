@@ -1,5 +1,8 @@
 #include "workbench.hpp"
 #include "files.hpp"
+#include "connections.hpp"
+#include "catalog_settings.hpp"
+#include <QStandardPaths>
 #include <plugin_runtime/module/qt_plugin.hpp>
 #include <plugin_runtime/qt/scheduler.hpp>
 #include <plugin_runtime/ui/start_page.hpp>
@@ -10,10 +13,10 @@ namespace ui = plugin_runtime::ui;
 using namespace loom_ai::ports;
 
 namespace {
-using FilesConnection = loom::chat::FilesConnection;
+using Connections = loom::chat::Connections;
 
 pr::Task<void> bindStart(const pr::Context& context, const loom::chat::Scheduler& scheduler,
-                         const std::shared_ptr<FilesConnection>& files)
+                         const std::shared_ptr<Connections>& bindings)
 {
     const auto start = context.consume<ui::StartPageServiceV1>({ui::startPageServiceKey});
     const auto commands = context.consume<ui::CommandService>({"ui.commands"});
@@ -29,11 +32,11 @@ pr::Task<void> bindStart(const pr::Context& context, const loom::chat::Scheduler
     std::optional<pr::Result<std::shared_ptr<ui::StartPageHandleV1>>> page;
     const auto mounted = start.value().withService([&](ui::StartPageServiceV1& service) {
         page.emplace(service.add(context, {"conversation",
-            [sessions = session.value(), settings = models.value(), summaries = summary.value(), scheduler, files]()
+            [sessions = session.value(), settings = models.value(), summaries = summary.value(), scheduler, bindings]()
                 -> std::unique_ptr<QWidget> {
                 auto view = std::make_unique<loom::chat::Workbench>(sessions, settings, summaries, scheduler);
                 if (!view->connected()) return {};
-                files->bind(view->files());
+                bindings->bind(view.get());
                 return view;
             }}));
     });
@@ -72,9 +75,9 @@ public:
     pr::Task<void> activate(pr::Context context) override
     {
         // The child waits for all providers. Their retirement withdraws both UI effects together.
-        const auto files = std::make_shared<FilesConnection>();
-        pr::Runtime connection([scheduler = std::make_shared<pr::qt::QtScheduler>(this), files](pr::Context child) {
-            return bindStart(child, scheduler, files);
+        const auto bindings = std::make_shared<Connections>();
+        pr::Runtime connection([scheduler = std::make_shared<pr::qt::QtScheduler>(this), bindings](pr::Context child) {
+            return bindStart(child, scheduler, bindings);
         }, {pr::ServiceRequirement::of<ui::StartPageServiceV1>({ui::startPageServiceKey}),
             pr::ServiceRequirement::of<ui::CommandService>({"ui.commands"}),
             pr::ServiceRequirement::of<SessionPort>({sessionKey}),
@@ -83,7 +86,11 @@ public:
         const auto linked = context.inject(connection);
         if (!linked.hasValue()) return pr::failedTask(linked.error());
 
-        pr::Runtime browser([files](pr::Context child) {
+        const auto details = bindings->details->observe(context, sessionDetailsKey);
+        if (!details.hasValue()) return pr::failedTask(details.error());
+        const auto workflows = bindings->workflows->observe(context, workflowSessionKey);
+        if (!workflows.hasValue()) return pr::failedTask(workflows.error());
+        pr::Runtime browser([files = bindings->files](pr::Context child) {
             const auto browser = child.consume<WorkspaceBrowserPort>({workspaceBrowserKey});
             if (!browser.hasValue()) return pr::failedTask(browser.error());
             const auto directory = child.consume<WorkspaceFilesPort>({workspaceFilesKey});
@@ -106,15 +113,24 @@ public:
     }
 };
 
-class UiFactory final : public QObject, public pr::module::IQtPluginV1 {
+class UiFactory final : public QObject, public pr::module::IQtPluginV1, public pr::module::IQtPluginDataUninstallV1 {
     Q_OBJECT
     Q_PLUGIN_METADATA(IID "org.pluginruntime.IQtPluginV1/1.0" FILE "plugin_runtime_plugin_metadata.json")
-    Q_INTERFACES(plugin_runtime::module::IQtPluginV1)
+    Q_INTERFACES(plugin_runtime::module::IQtPluginV1 plugin_runtime::module::IQtPluginDataUninstallV1)
 public:
     QStringList pluginIds() const override { return {QStringLiteral(PLUGIN_RUNTIME_QT_UI_PLUGIN_ID)}; }
     QObject* create(const QString& id) override
     {
         return id == QStringLiteral(PLUGIN_RUNTIME_QT_UI_PLUGIN_ID) ? new UiInstance : nullptr;
+    }
+    pr::Result<void> deleteLocalData(const QString& id, const QStringList&) override
+    {
+        if (id != QStringLiteral(PLUGIN_RUNTIME_QT_UI_PLUGIN_ID))
+            return pr::Result<void>::failure(pr::makeError(pr::ErrorCode::ConfigInvalid, "Unknown UI plugin"));
+        const auto profile = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        if (!loom::chat::CatalogSettings::remove(profile))
+            return pr::Result<void>::failure(pr::makeError(pr::ErrorCode::ConfigIo, "Could not remove loom-ai-ui.json"));
+        return pr::Result<void>::success();
     }
 };
 #include "plugin.moc"

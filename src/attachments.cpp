@@ -10,16 +10,11 @@
 #include <QPushButton>
 
 namespace loom::chat {
-namespace {
-std::optional<ports::SessionImage> readImage(const QString& path)
+std::optional<ports::SessionImage> Workbench::validateImage(const QString& name, QByteArray bytes)
 {
     // Bound compressed and decoded size before creating an approval thumbnail.
     constexpr qint64 byteLimit = 4 * 1024 * 1024;
-    const QFileInfo source(path);
-    QFile file(path);
-    if (!source.isFile() || source.size() > byteLimit || !file.open(QIODevice::ReadOnly)) return {};
-    QByteArray bytes = file.read(byteLimit + 1);
-    if (bytes.isEmpty() || bytes.size() > byteLimit || file.error() != QFile::NoError) return {};
+    if (bytes.isEmpty() || bytes.size() > byteLimit || name.isEmpty()) return {};
     QBuffer buffer(&bytes);
     if (!buffer.open(QIODevice::ReadOnly)) return {};
     QImageReader reader(&buffer);
@@ -28,9 +23,8 @@ std::optional<ports::SessionImage> readImage(const QString& path)
     const auto size = reader.size();
     if (size.isEmpty() || size.width() > 4096 || size.height() > 4096 ||
         qint64(size.width()) * size.height() > 8 * 1024 * 1024 || reader.read().isNull()) return {};
-    return ports::SessionImage{source.fileName(), bytes, format == "png" ? "image/png" : "image/jpeg", {}, {}};
+    return ports::SessionImage{name, bytes, format == "png" ? "image/png" : "image/jpeg", {}, {}};
 }
-} // namespace
 
 void Workbench::chooseImage()
 {
@@ -42,8 +36,12 @@ void Workbench::chooseImage()
     picker->setAttribute(Qt::WA_DeleteOnClose);
     connect(picker, &QFileDialog::fileSelected, this, [this, revision = attachmentRevision_](const QString& path) {
         if (revision != attachmentRevision_ || archived_ || submitting_ || agent_ || !route_.imageInputEnabled) return;
-        const auto image = readImage(path);
-        if (!image) {
+        constexpr qint64 byteLimit = 4 * 1024 * 1024;
+        const QFileInfo source(path);
+        QFile file(path);
+        const auto image = source.isFile() && source.size() <= byteLimit && file.open(QIODevice::ReadOnly)
+            ? validateImage(source.fileName(), file.read(byteLimit + 1)) : std::nullopt;
+        if (!image || file.error() != QFile::NoError) {
             showError(tr("无法添加图片。请选择 PNG 或 JPEG，最多 4 MiB、单边 4096 像素、总计 8 百万像素。"));
             return;
         }
@@ -80,6 +78,7 @@ void Workbench::clearAttachment()
     ++attachmentRevision_;
     if (approval_) approval_->reject();
     image_.reset();
+    imageSourceRun_.clear();
     file_.reset();
     search_.reset();
     document_.reset();

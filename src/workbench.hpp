@@ -1,6 +1,7 @@
 #pragma once
 
 #include <loom_ai/compaction.hpp>
+#include <loom_ai/workflow_session.hpp>
 #include "history_excerpt.hpp"
 #include <QHash>
 #include <QPointer>
@@ -13,6 +14,7 @@ class QPlainTextEdit;
 class QPushButton;
 class QVariantAnimation;
 class QDialog;
+class QMenu;
 class QVBoxLayout;
 namespace loom_ai::ports { struct WorkspaceBrowserScope; }
 
@@ -22,6 +24,8 @@ namespace ports = loom_ai::ports;
 using Models = pr::ServiceRef<ports::ModelSettingsPort>;
 using Sessions = pr::ServiceRef<ports::SessionPort>;
 using Summaries = pr::ServiceRef<ports::SessionSummaryPort>;
+using Details = std::optional<pr::ServiceRef<ports::SessionDetailsPort>>;
+using Workflows = std::optional<pr::ServiceRef<ports::WorkflowSessionPort>>;
 using Scheduler = std::shared_ptr<pr::IScheduler>;
 
 class Sidebar;
@@ -37,6 +41,8 @@ public:
     ~Workbench() override;
     bool connected() const { return subscription_ && summarySubscription_; }
     Files* files() const { return files_.get(); }
+    void bindDetails(Details source);
+    void bindWorkflows(Workflows source);
 
 protected:
     void resizeEvent(QResizeEvent*) override;
@@ -64,6 +70,7 @@ private:
     void attachFile(const ports::WorkspaceBrowserScope&, const QString&, const QByteArray&);
     void invalidateFile();
     void chooseImage();
+    static std::optional<ports::SessionImage> validateImage(const QString& name, QByteArray bytes);
     void chooseDocument();
     void chooseExcerpt(const QString& run);
     bool validExcerpt() const;
@@ -88,6 +95,17 @@ private:
     void setAgent(bool enabled);
     void navigate();
     void updateActions();
+    void addDetailActions(QMenu*);
+    void updateResources();
+    void openStatistics();
+    void openHistoryImage(const QString& run);
+    void openChildren(const QString& run);
+    void openResource(const QString& run, const QString& type);
+    void launchWorkflow();
+    void openWorkflow(const QString& run);
+    void updateWorkflow();
+    void controlWorkflow(const ports::WorkflowRunIdentity&, bool resume);
+    bool canLaunchWorkflow() const;
 
     Sessions sessions_;
     Models models_;
@@ -95,6 +113,16 @@ private:
     Scheduler scheduler_;
     std::unique_ptr<ports::SessionSubscription> subscription_;
     std::unique_ptr<ports::SessionSubscription> summarySubscription_;
+    std::unique_ptr<ports::SessionSubscription> detailsSubscription_, workflowsSubscription_;
+    Details details_;
+    Workflows workflows_;
+    ports::SessionDetailsSnapshot detailState_;
+    ports::WorkflowSessionSnapshot workflowState_;
+    QPointer<QDialog> detailDialog_, workflowDialog_, workflowEditor_;
+    QString historyImageRun_, historyImageName_, childRun_, imageSourceRun_;
+    QString workflowRun_;
+    quint64 detailGeneration_ = 0, workflowGeneration_ = 0;
+    bool workflowPending_ = false;
     ports::SummarySnapshot summaryState_;
     QVector<ports::SessionTurn> turns_;
     QPointer<SummaryDialog> summary_;

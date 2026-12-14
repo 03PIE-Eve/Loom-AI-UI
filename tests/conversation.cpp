@@ -1,9 +1,11 @@
 #include "workbench.hpp"
 #include "files.hpp"
 #include "workspace_search_view.hpp"
+#include "catalog_settings.hpp"
 #include <plugin_runtime/qt/scheduler.hpp>
 
 #include <QApplication>
+#include <QBuffer>
 #include <QComboBox>
 #include <QCheckBox>
 #include <QDialog>
@@ -18,6 +20,7 @@
 #include <QTest>
 #include <QTemporaryDir>
 #include <QTextBrowser>
+#include <QTreeWidget>
 #include <iostream>
 #include <stdexcept>
 
@@ -646,6 +649,7 @@ void enhanced()
     run.materialName = "test.txt";
     run.endpoint = scene.models->route.endpoint;
     run.model = scene.models->route.model;
+    run.pendingActionSummary += "\n" + run.model + " · " + run.endpoint;
     port.state.turns = {run};
     port.publish();
     port.acceptance.resolve();
@@ -653,6 +657,8 @@ void enhanced()
     scene.button("LoomAiRunActivity")->click();
     CHECK(child<QLabel>(*scene.view, "LoomAiEvents")->text().contains("已选择资料"));
     CHECK(child<QLabel>(*scene.view, "LoomAiToolSummary")->text().contains("读取 test.txt"));
+    CHECK(child<QLabel>(*scene.view, "LoomAiToolSummary")->text().count(run.endpoint) == 1);
+    CHECK(child<QLabel>(*scene.view, "LoomAiToolSummary")->text().count(run.model) == 1);
     scene.button("LoomAiAllowTool")->click();
     scene.button("LoomAiDenyTool")->click();
     wait();
@@ -977,6 +983,8 @@ void presets()
     port.publish();
     wait();
     CHECK(child<QLabel>(*scene.view, "LoomAiPlanProgress")->text().contains("1 / 2"));
+    CHECK(!child<QTextBrowser>(*scene.view, "LoomAiReply")->isVisible());
+    CHECK(scene.button("LoomAiCopy")->isVisible() && scene.button("LoomAiReport")->isVisible());
     auto* item = child<QCheckBox>(*scene.view, "LoomAiPlanStep");
     item->click();
     wait();
@@ -1024,6 +1032,218 @@ void presets()
     port.publish();
     wait();
     CHECK(editor->isVisible());
+}
+
+void persistence()
+{
+    QTemporaryDir dir;
+    CHECK(dir.isValid());
+    QVector<SessionRow> rows = {{"a","not persisted", "x"}, {"s","hidden", "x", false, true},
+                                {"b","also private", "x"}, {"c","other", "y"}};
+    CatalogSettings settings;
+    settings.layout = CatalogSettings::Layout::Tree;
+    settings.collapsed.insert("x");
+    settings.order.startManual(rows);
+    CHECK(settings.order.move({rows[0], rows[2]}, false, "a", "b", false));
+    CHECK(!settings.order.move(rows, false, "a", "c", false));
+    CHECK(settings.save(dir.path(), "D:/private/history"));
+    QFile file(dir.filePath("loom-ai-ui.json"));
+    CHECK(file.open(QIODevice::ReadOnly));
+    const auto data = file.readAll();
+    file.close();
+    CHECK(!data.contains("private") && !data.contains("not persisted"));
+    auto loaded = CatalogSettings::read(dir.path(), "D:/private/history");
+    CHECK(loaded.layout == CatalogSettings::Layout::Tree && loaded.collapsed.contains("x"));
+    auto grouped = loaded.order.visibleOrder(rows, false);
+    CHECK(grouped[0].id == "b" && grouped[1].id == "s" && grouped[2].id == "a");
+    CHECK(loaded.order.visibleOrder(rows, true)[0].id == "a");
+    CHECK(!CatalogSettings::read(dir.path(), "different").order.manual());
+    CHECK(CatalogSettings::remove(dir.path()) && !file.exists());
+    CHECK(CatalogSettings::remove(dir.path()));
+}
+
+struct DetailStub final : SessionDetailsPort {
+    SessionDetailsSnapshot state;
+    std::function<void(const SessionDetailsSnapshot&)> observer;
+    SessionImage image;
+    std::unique_ptr<SessionSubscription> watch(std::function<void(const SessionDetailsSnapshot&)> handler) override
+    {
+        observer = std::move(handler);
+        observer(state);
+        return std::make_unique<Watch>([this] { observer = {}; });
+    }
+    pr::Task<void> diagnostics(QString session, std::shared_ptr<SessionDiagnostic> out) override
+    {
+        CHECK(session == state.sessionId);
+        out->document = QJsonDocument(QJsonObject{{"runs", QJsonArray{QJsonObject{{"status", "completed"}}}}});
+        out->codes = {"private-code"};
+        return pr::completedTask();
+    }
+    pr::Task<void> historyImage(QString session, QString run, std::shared_ptr<SessionImage> out) override
+    {
+        CHECK(session == state.sessionId && state.imageNames.value(run) == image.name);
+        *out = image;
+        return pr::completedTask();
+    }
+};
+
+void detailViews()
+{
+    Scene scene;
+    scene.models->route.imageInputEnabled = true;
+    scene.view->hide();
+    scene.view->show();
+    auto service = std::make_shared<DetailStub>();
+    auto provider = scene.services.stage<SessionDetailsPort>({sessionDetailsKey}, service).value();
+    CHECK(provider.publish().hasValue());
+    auto& port = *scene.sessions;
+    port.state.selectedId = "A";
+    port.state.turns = {{"run", "隐藏提问", "受保护的正文"}};
+    port.publish();
+    auto& data = service->state;
+    data.sessionId = "A";
+    data.tasks = data.runs = data.completedRuns = 1;
+    data.inputTokens = 78;
+    data.completedCalls = 2;
+    data.reportedCalls = 1;
+    data.reports = {{"run", "rev", "reviewer", "审核问题", "**审核**", "model", "completed", {}},
+                    {"run", "sum", "summarizer", "总结问题", "团队总结", "model", "completed", {}}};
+    scene.view->bindDetails(scene.services.find<SessionDetailsPort>({sessionDetailsKey}).value());
+    scene.button("LoomAiTurnResource")->click();
+    wait();
+    CHECK(child<QTextBrowser>(*scene.view, "LoomAiChildReportText")->toPlainText() == "审核");
+    child<QComboBox>(*scene.view, "LoomAiChildRoles")->setCurrentIndex(1);
+    CHECK(child<QTextBrowser>(*scene.view, "LoomAiChildReportText")->toPlainText() == "团队总结");
+    scene.button("LoomAiChildExport")->click();
+    wait();
+    CHECK(child<QTextBrowser>(*scene.view, "LoomAiReportContent")->toPlainText().contains("团队总结"));
+    child<QDialog>(*scene.view, "LoomAiReportPreview")->reject();
+    child<QDialog>(*scene.view, "LoomAiChildReports")->reject();
+    wait();
+    scene.button("LoomAiMore")->click();
+    wait();
+    child<QAction>(*scene.view, "LoomAiStatistics")->trigger();
+    child<QMenu>(*scene.view, "LoomAiActions")->close();
+    wait();
+    CHECK(child<QLabel>(*scene.view, "LoomAiStatisticsUsage")->text().contains("78"));
+    scene.button("LoomAiOpenDiagnostics")->click();
+    wait();
+    auto* diagnostics = child<QPlainTextEdit>(*scene.view, "LoomAiConversationDiagnosticsJson");
+    CHECK(diagnostics->toPlainText().contains("completed") && !diagnostics->toPlainText().contains("private-code"));
+    CHECK(child<QLabel>(*scene.view, "LoomAiDiagnosticRunCode")->text() == "private-code");
+    child<QDialog>(*scene.view, "LoomAiConversationDiagnostics")->reject();
+    child<QDialog>(*scene.view, "LoomAiSessionStatistics")->reject();
+    wait();
+    data.reports.clear();
+    data.imageNames.insert("run", "history.png");
+    service->image = {"history.png", {}, "image/png", "old", "stale"};
+    QImage sample(4,4,QImage::Format_RGB32);
+    sample.fill(Qt::green);
+    QBuffer output(&service->image.bytes);
+    output.open(QIODevice::WriteOnly);
+    CHECK(sample.save(&output, "PNG"));
+    output.close();
+    service->observer(data);
+    scene.button("LoomAiTurnResource")->click();
+    wait();
+    scene.button("LoomAiReuseImage")->click();
+    wait();
+    scene.editor()->setPlainText("再看一次");
+    scene.button("LoomAiSend")->click();
+    wait();
+    CHECK(port.submissions.isEmpty() && scene.button("LoomAiApprove")->isVisible());
+    scene.button("LoomAiApprove")->click();
+    wait();
+    CHECK(port.submissions.size() == 1 && port.submissions.first().image);
+    CHECK(port.submissions.first().image->approvedEndpoint == scene.models->route.endpoint);
+    port.acceptance.resolve();
+    wait();
+    scene.view->bindDetails({});
+    CHECK(!service->observer && scene.button("LoomAiTurnResource")->isHidden());
+    (void)provider.retire();
+    (void)provider.release();
+}
+
+struct WorkflowStub final : WorkflowSessionPort {
+    WorkflowSessionSnapshot state;
+    std::function<void(const WorkflowSessionSnapshot&)> observer;
+    int starts = 0, resumes = 0, cancellations = 0;
+    std::unique_ptr<SessionSubscription> watch(std::function<void(const WorkflowSessionSnapshot&)> handler) override
+    {
+        observer = std::move(handler);
+        observer(state);
+        return std::make_unique<Watch>([this] { observer = {}; });
+    }
+    pr::Task<void> start(SubmitIntent intent, QString id, QVector<WorkflowTextField> fields) override
+    {
+        CHECK(id == "template" && intent.sessionId == state.sessionId && fields.size() == 1);
+        CHECK(intent.agent && !intent.image && !intent.file && !intent.search && !intent.document);
+        CHECK(fields.first().id == "topic" && fields.first().text == "目标文本");
+        ++starts;
+        return pr::completedTask();
+    }
+    pr::Task<void> resume(WorkflowRunIdentity identity, ModelRoute route) override
+    {
+        CHECK(sameWorkflowIdentity(state.workflows.first().identity, identity) && !route.model.isEmpty());
+        ++resumes;
+        return pr::completedTask();
+    }
+    pr::Task<void> cancel(WorkflowRunIdentity identity) override
+    {
+        CHECK(sameWorkflowIdentity(state.workflows.first().identity, identity));
+        ++cancellations;
+        return pr::completedTask();
+    }
+};
+
+void workflows()
+{
+    Scene scene;
+    auto service = std::make_shared<WorkflowStub>();
+    auto provider = scene.services.stage<WorkflowSessionPort>({workflowSessionKey}, service).value();
+    CHECK(provider.publish().hasValue());
+    auto& port = *scene.sessions;
+    port.state.selectedId = "A";
+    port.state.agentAvailable = true;
+    port.publish();
+    auto& state = service->state;
+    state.sessionId = "A";
+    state.templates = {{"template", "流程", {{"topic", "主题"}}}};
+    scene.view->bindWorkflows(scene.services.find<WorkflowSessionPort>({workflowSessionKey}).value());
+    scene.editor()->setPlainText("/workflow");
+    scene.button("LoomAiSend")->click();
+    wait();
+    CHECK(!scene.button("LoomAiWorkflowStart")->isEnabled());
+    child<QPlainTextEdit>(*scene.view, "LoomAiWorkflowInput")->setPlainText("目标文本");
+    scene.button("LoomAiWorkflowStart")->click();
+    wait();
+    CHECK(service->starts == 1 && port.submissions.isEmpty());
+    WorkflowRunSnapshot workflow;
+    workflow.identity = {{"history", "A", {}, "task", "workflow"}, "template", QByteArray(64, '0'), QByteArray(64, 'a')};
+    workflow.status = WorkflowStatus::Interrupted;
+    workflow.stages = {{"step", "审核", WorkflowStatus::Interrupted, {{"member", "审核员", WorkflowStatus::Interrupted}}}};
+    state.workflows = {workflow};
+    service->observer(state);
+    port.state.turns = {{"workflow", "流程", {}}};
+    port.publish();
+    scene.button("LoomAiTurnResource")->click();
+    wait();
+    auto* tree = child<QTreeWidget>(*scene.view, "LoomAiWorkflowStages");
+    CHECK(tree->topLevelItemCount() == 1 && tree->topLevelItem(0)->childCount() == 1);
+    scene.button("LoomAiWorkflowResume")->click();
+    wait();
+    CHECK(service->resumes == 1);
+    state.workflows.first().status = WorkflowStatus::Running;
+    service->observer(state);
+    CHECK(!scene.button("LoomAiWorkflowResume")->isVisible());
+    scene.button("LoomAiWorkflowCancel")->click();
+    wait();
+    CHECK(service->cancellations == 1);
+    scene.view->bindWorkflows({});
+    wait();
+    CHECK(!service->observer && !scene.view->findChild<QDialog*>("LoomAiWorkflowStatus"));
+    (void)provider.retire();
+    (void)provider.release();
 }
 
 void preview()
@@ -1101,6 +1321,9 @@ int main(int argc, char** argv)
         completions();
         documents();
         presets();
+        persistence();
+        detailViews();
+        workflows();
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "UI test failed: " << e.what() << '\n';

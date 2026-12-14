@@ -137,6 +137,15 @@ public:
         search->setCursor(Qt::PointingHandCursor);
         stack->addWidget(search, 0, Qt::AlignLeft);
         connect(search, &QPushButton::clicked, this, [this, log] { log->showResults_(run); });
+        resource = new QPushButton(this);
+        resource->setObjectName("LoomAiTurnResource");
+        resource->setProperty("inlineAction", true);
+        resource->setCursor(Qt::PointingHandCursor);
+        resource->hide();
+        stack->addWidget(resource, 0, Qt::AlignLeft);
+        connect(resource, &QPushButton::clicked, this, [this, log] {
+            log->resource_(run, resource->property("resourceType").toString());
+        });
         metadata = caption(this, {});
         metadata->setObjectName("LoomAiTurnMetadata");
         metadata->setWordWrap(true);
@@ -193,7 +202,12 @@ public:
             approval->setEnabled(true);
         }
         approval->setVisible(!action.isEmpty());
-        details->setText(tr("等待审批\n%1\n\n%2 · %3").arg(turn.pendingActionSummary, turn.model, turn.endpoint));
+        auto summary = turn.pendingActionSummary;
+        QStringList missing;
+        if (!turn.model.isEmpty() && !summary.contains(turn.model)) missing.append(turn.model);
+        if (!turn.endpoint.isEmpty() && !summary.contains(turn.endpoint)) missing.append(turn.endpoint);
+        if (!missing.isEmpty()) summary += "\n\n" + missing.join(" · ");
+        details->setText(tr("等待审批\n%1").arg(summary));
         QStringList info;
         if (!turn.model.isEmpty() && action.isEmpty()) info.append(turn.model);
         if (turn.inputTokens > 0 || turn.outputTokens > 0)
@@ -210,7 +224,7 @@ public:
             raw = turn.answer;
             reply->answer(raw, final);
         }
-        reply->setVisible(!raw.isEmpty());
+        reply->setVisible(!raw.isEmpty() && !checklist);
         branch->setVisible(final && !raw.isEmpty());
         report->setVisible(final && !raw.isEmpty());
         copy->setVisible(!raw.isEmpty());
@@ -224,7 +238,7 @@ public:
     bool complete = false;
     Text *prompt, *reply;
     QLabel *status, *material, *metadata, *events, *details, *author;
-    QPushButton *branch, *copy, *report, *activity, *search;
+    QPushButton *branch, *copy, *report, *activity, *search, *resource;
     QFrame* approval;
     QStringList references;
     QPointer<Report> preview;
@@ -235,9 +249,10 @@ public:
 };
 
 Transcript::Transcript(QWidget* owner, std::function<void(QString, QString)> branch, Decision decide,
-                       std::function<void(QString)> showResults, Decision step)
+                       std::function<void(QString)> showResults, Decision step,
+                       std::function<void(QString, QString)> openResource)
     : QScrollArea(owner), branch_(std::move(branch)), decision_(std::move(decide)),
-      showResults_(std::move(showResults)), step_(std::move(step))
+      showResults_(std::move(showResults)), step_(std::move(step)), resource_(std::move(openResource))
 {
     setObjectName("LoomAiTranscript");
     setAccessibleName(tr("对话记录"));
@@ -259,6 +274,19 @@ Transcript::Transcript(QWidget* owner, std::function<void(QString, QString)> bra
     connect(verticalScrollBar(), &QScrollBar::rangeChanged, this, [this] {
         if (following_) restore(-1);
     });
+}
+
+void Transcript::updateResources(const QHash<QString, QString>& types)
+{
+    for (auto* row : rows_) {
+        const auto type = types.value(row->run);
+        if (type == row->resource->property("resourceType").toString()) continue;
+        row->resource->setProperty("resourceType", type);
+        row->resource->setVisible(!type.isEmpty());
+        if (!type.isEmpty())
+            row->resource->setText(type == "image" ? tr("预览本轮图片") : type == "workflow" ? tr("查看工作流")
+                                   : type == "team" ? tr("查看团队报告") : tr("查看委派报告"));
+    }
 }
 
 void Transcript::retryDecision(const QString& runId, const QString& actionId)
@@ -310,6 +338,14 @@ void Transcript::findNext(const QString& query)
     for (int i = 0; i < count; ++i) {
         selection_ = (selection_ + 1) % count;
         auto* row = rows_[selection_ / 2];
+        if (selection_ % 2 && row->complete && row->checklist) {
+            const auto at = row->checklist->plainText().indexOf(query, 0, Qt::CaseInsensitive);
+            if (at < 0) continue;
+            ++scrollRevision_;
+            row->checklist->highlight(at, query.size());
+            ensureWidgetVisible(row->checklist, 0, 8);
+            return;
+        }
         auto* text = selection_ % 2 == 0 ? row->prompt : row->reply;
         if ((selection_ % 2 == 0 || row->complete) && text->highlight(query)) {
             ++scrollRevision_;
@@ -348,7 +384,7 @@ void Transcript::navigate(const QString& query)
             for (auto* message : {row->prompt, row->reply}) {
                 const bool answer = message == row->reply;
                 if (answer && !row->complete) continue;
-                const auto text = message->toPlainText();
+                const auto text = answer && row->checklist ? row->checklist->plainText() : message->toPlainText();
                 const int match = text.indexOf(term, 0, Qt::CaseInsensitive);
                 if (match < 0 || text.isEmpty()) continue;
                 auto label = text.mid(qMax(0, match - 30), 105).simplified();
@@ -371,6 +407,12 @@ void Transcript::navigate(const QString& query)
             const auto term = search->text().trimmed();
             dialog->accept();
             ++scrollRevision_;
+            if (message == row->reply && row->checklist) {
+                const auto at = row->checklist->plainText().indexOf(term, 0, Qt::CaseInsensitive);
+                if (at >= 0 && !term.isEmpty()) row->checklist->highlight(at, term.size());
+                ensureWidgetVisible(row->checklist, 0, 8);
+                return;
+            }
             message->setFocus(Qt::ShortcutFocusReason);
             const auto offset = !term.isEmpty() && message->highlight(term) ? message->cursorRect().top() : 0;
             ensureVisible(0, message->mapTo(widget(), QPoint(0, offset)).y(), 0, 40);

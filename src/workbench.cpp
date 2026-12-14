@@ -80,7 +80,8 @@ Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Sche
         command({ports::SessionAction::Branch, session, run});
     }, [this](QString run, QString action, bool allow) { decide(run, action, allow); },
        [this](const QString& run) { openSearch(run); },
-       [this](QString run, QString step, bool checked) { checkStep(run, step, checked); });
+       [this](QString run, QString step, bool checked) { checkStep(run, step, checked); },
+       [this](QString run, QString type) { openResource(run, type); });
     column->addWidget(transcript_, 1);
     error_ = new QLabel(column_);
     error_->setObjectName("LoomAiError");
@@ -157,6 +158,8 @@ Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Sche
 Workbench::~Workbench()
 {
     summarySubscription_.reset();
+    detailsSubscription_.reset();
+    workflowsSubscription_.reset();
     subscription_.reset();
     files_->detach();
     delete completions_;
@@ -191,6 +194,10 @@ void Workbench::buildComposer()
         menu->setAttribute(Qt::WA_DeleteOnClose);
         menu->addAction(tr("新建会话"), sidebar_, &Sidebar::createSession);
         menu->addAction(tr("搜索会话"), this, [this] { setSidebar(true, false); sidebar_->focusSearch(); });
+        addDetailActions(menu);
+        if (canLaunchWorkflow()) {
+            menu->addAction(tr("运行工作流…"), this, &Workbench::launchWorkflow)->setObjectName("LoomAiStartWorkflow");
+        }
         if (acceptsAttachment()) {
             menu->addAction(tr("添加文档…"), this, &Workbench::chooseDocument)->setObjectName("LoomAiAddDocument");
             for (auto it = turns_.crbegin(); it != turns_.crend(); ++it) {
@@ -415,7 +422,13 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
     const bool scopeChanged = selected_ != snapshot.selectedId || workspace_ != snapshot.selectedWorkspaceId;
     selected_ = snapshot.selectedId;
     workspace_ = snapshot.selectedWorkspaceId;
-    if (scopeChanged) clearAttachment();
+    if (scopeChanged) {
+        ++detailGeneration_;
+        if (detailDialog_) detailDialog_->reject();
+        if (workflowDialog_) workflowDialog_->reject();
+        if (workflowEditor_) workflowEditor_->reject();
+        clearAttachment();
+    }
     if (key != draftKey()) {
         drafts_.insert(key, editor_->toPlainText());
         editor_->setPlainText(drafts_.take(draftKey()));
@@ -451,6 +464,7 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
     files_->render(snapshot);
     sidebar_->render(snapshot);
     transcript_->display(selected_, snapshot.turns);
+    updateResources();
     if (!snapshot.error.isEmpty() || previous != selected_) showError(snapshot.error);
     updateActions();
     if (modeChange) {
