@@ -202,7 +202,7 @@ QString sheet(bool dark)
 {
     // Scope the visual rules to this view. Native dialogs retain platform chrome.
     return QStringLiteral(R"(
-        QFrame#LoomAiComposerCard, QFrame#LoomAiSidebar, QFrame#LoomAiMessage, QFrame#LoomAiToolApproval {
+        QFrame#LoomAiComposerCard, QFrame#LoomAiSidebar, QFrame#LoomAiMessage, QFrame#LoomAiToolApproval, QFrame#LoomAiUserQuestion {
             background-color:%1; border:1px solid %2; border-radius:13px;
         }
         QFrame#LoomAiMessage { border-radius:10px; }
@@ -217,15 +217,21 @@ QString sheet(bool dark)
         QPushButton#LoomAiModel, QPushButton#LoomAiRemoveAttachment { padding:1px 7px; border-radius:13px; border-color:%2; }
         QPushButton#LoomAiMode { padding:1px 4px; }
         QPushButton#LoomAiMode:checked { color:%5; }
-        QFrame#LoomAiToolApproval QLabel { color:%3; }
-        QFrame#LoomAiToolApproval QPushButton { padding:4px 6px; border:1px solid %2; border-radius:6px; color:%3; }
-        QPushButton#LoomAiAllowTool:enabled { background:%5; color:white; }
+        QFrame#LoomAiToolApproval QLabel, QFrame#LoomAiUserQuestion QLabel, QFrame#LoomAiMessage QLabel,
+        QFrame#LoomAiUserQuestion QCheckBox, QFrame#LoomAiUserQuestion QRadioButton { color:%3; }
+        QFrame#LoomAiToolApproval QPushButton, QFrame#LoomAiUserQuestion QPushButton {
+            padding:4px 6px; border:1px solid %2; border-radius:6px; color:%3;
+        }
+        QPushButton#LoomAiAllowTool:enabled, QPushButton#LoomAiSubmitQuestion:enabled { background:%5; color:white; }
         QPushButton#LoomAiModel:hover, QPushButton#LoomAiSend:hover, QPushButton#LoomAiStop:hover { border-color:%5; }
         QPlainTextEdit#LoomAiComposer, QLineEdit#LoomAiSessionQuery, QListWidget#LoomAiSessions,
         QTextBrowser#LoomAiPrompt, QTextBrowser#LoomAiReply {
             border:none; background:transparent; color:%3; selection-background-color:%5;
         }
         QLineEdit#LoomAiSessionQuery { padding:5px; border:1px solid %2; border-radius:6px; }
+        QListWidget#LoomAiComposerMenu { border:1px solid %2; background:%8; color:%3; border-radius:6px; }
+        QListWidget#LoomAiComposerMenu::item { padding:4px; }
+        QListWidget#LoomAiComposerMenu::item:selected, QListWidget#LoomAiComposerMenu::item:hover { background:%2; color:%3; }
         QListWidget#LoomAiSessions::item { padding:6px 4px; border-radius:6px; }
         QListWidget#LoomAiSessions::item:selected { background:%2; color:%3; }
         QListWidget#LoomAiSessions::item:hover { background:%4; }

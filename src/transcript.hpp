@@ -10,7 +10,8 @@ namespace loom::chat {
 class Transcript final : public QScrollArea {
 public:
     using Decision = std::function<void(QString, QString, bool)>;
-    Transcript(QWidget* owner, std::function<void(QString, QString)> branch, Decision decide);
+    Transcript(QWidget* owner, std::function<void(QString, QString)> branch, Decision decide,
+               std::function<void(QString)> showResults, Decision step);
     void display(const QString& id, const QVector<loom_ai::ports::SessionTurn>& turns);
     void findNext(const QString& query);
     void navigate(const QString& query);
@@ -25,6 +26,8 @@ private:
     QVBoxLayout* layout_;
     std::function<void(QString, QString)> branch_;
     Decision decision_;
+    std::function<void(QString)> showResults_;
+    Decision step_;
     int selection_ = -1;
     quint64 scrollRevision_ = 0;
     QString query_;

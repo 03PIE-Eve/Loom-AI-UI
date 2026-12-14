@@ -1,10 +1,12 @@
 #include "workbench.hpp"
 #include "files.hpp"
+#include "composer_menu.hpp"
 #include "model_settings.hpp"
 #include "presentation.hpp"
 #include "sidebar.hpp"
 #include "summary.hpp"
 #include "transcript.hpp"
+#include "user_question_card.hpp"
 
 #include <QAbstractTextDocumentLayout>
 #include <QFrame>
@@ -43,6 +45,7 @@ protected:
     void inputMethodEvent(QInputMethodEvent* event) override
     {
         composing_ = !event->preeditString().isEmpty();
+        setProperty("composing", composing_);
         QPlainTextEdit::inputMethodEvent(event);
     }
     void keyPressEvent(QKeyEvent* event) override
@@ -75,7 +78,9 @@ Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Sche
     column->setSizeConstraint(QLayout::SetNoConstraint);
     transcript_ = new Transcript(column_, [this](QString session, QString run) {
         command({ports::SessionAction::Branch, session, run});
-    }, [this](QString run, QString action, bool allow) { decide(run, action, allow); });
+    }, [this](QString run, QString action, bool allow) { decide(run, action, allow); },
+       [this](const QString& run) { openSearch(run); },
+       [this](QString run, QString step, bool checked) { checkStep(run, step, checked); });
     column->addWidget(transcript_, 1);
     error_ = new QLabel(column_);
     error_->setObjectName("LoomAiError");
@@ -84,6 +89,14 @@ Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Sche
     error_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     error_->hide();
     column->addWidget(error_);
+    questions_ = new UserQuestionCard(column_);
+    questions_->submitted = [this](const QString& run, const ports::UserQuestionSubmission& answer) {
+        answerQuestion(run, answer.batchSha256, answer);
+    };
+    questions_->cancelled = [this](const QString& run, const QByteArray& digest) {
+        answerQuestion(run, digest, {});
+    };
+    column->addWidget(questions_);
     sidebar_ = new Sidebar(this, [this](ports::SessionCommand input) { command(std::move(input)); },
                            [this] { openSettings(); });
     sidebar_->hide();
@@ -97,6 +110,14 @@ Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Sche
     directory_ = iconButton(this, "LoomAiDirectory", tr("目录与查找 (Ctrl+F)"), Glyph::Search);
     connect(directory_, &QPushButton::clicked, this, &Workbench::navigate);
     directory_->hide();
+    scopeSearch_ = new QPushButton(tr("在此查找"), this);
+    scopeSearch_->setObjectName("LoomAiSearchInDirectory");
+    scopeSearch_->setProperty("inlineAction", true);
+    scopeSearch_->setCursor(Qt::PointingHandCursor);
+    scopeSearch_->setFixedSize(80, 28);
+    scopeSearch_->setToolTip(tr("由 Agent 查找此工作区的所选目录"));
+    scopeSearch_->hide();
+    connect(scopeSearch_, &QPushButton::clicked, this, &Workbench::prepareSearch);
     slide_ = new QVariantAnimation(this);
     slide_->setDuration(380);
     slide_->setEasingCurve(QEasingCurve::OutCubic);
@@ -138,6 +159,7 @@ Workbench::~Workbench()
     summarySubscription_.reset();
     subscription_.reset();
     files_->detach();
+    delete completions_;
 }
 
 void Workbench::buildComposer()
@@ -157,6 +179,7 @@ void Workbench::buildComposer()
     connect(attachment_, &QPushButton::clicked, this, &Workbench::clearAttachment);
     stack->addWidget(attachment_);
     editor_ = new Editor(composer_, [this] { send(); });
+    installCompletions(stack);
     stack->addWidget(editor_);
     connect(editor_, &QPlainTextEdit::textChanged, this, [this] { updateActions(); });
     auto* line = new QHBoxLayout;
@@ -168,6 +191,34 @@ void Workbench::buildComposer()
         menu->setAttribute(Qt::WA_DeleteOnClose);
         menu->addAction(tr("新建会话"), sidebar_, &Sidebar::createSession);
         menu->addAction(tr("搜索会话"), this, [this] { setSidebar(true, false); sidebar_->focusSearch(); });
+        if (acceptsAttachment()) {
+            menu->addAction(tr("添加文档…"), this, &Workbench::chooseDocument)->setObjectName("LoomAiAddDocument");
+            for (auto it = turns_.crbegin(); it != turns_.crend(); ++it) {
+                if (it->answer.isEmpty() || it->running || it->cancelled || !it->error.isEmpty() || it->question) continue;
+                menu->addAction(tr("引用最近回答…"), this, [this, run = it->runId] {
+                    chooseExcerpt(run);
+                })->setObjectName("LoomAiAddExcerpt");
+                break;
+            }
+        }
+        if (agentAvailable_ && !presets_.isEmpty()) {
+            auto* presets = menu->addMenu(tr("Agent 预设"));
+            presets->setObjectName("LoomAiPresets");
+            presets->addAction(tr("默认 Agent"), this, [this] { choosePreset({}); });
+            for (const auto& item : presets_) {
+                auto* action = presets->addAction(QString(item.label).replace("&", "&&"), this, [this, id = item.id] {
+                    choosePreset(id);
+                });
+                action->setData(item.id);
+                action->setEnabled(!file_ && !image_ && !document_ && !search_ && !submitting_ && !archived_);
+                action->setCheckable(true);
+                action->setChecked(preset_ == item.id);
+            }
+        }
+        if (canSearch()) {
+            auto* action = menu->addAction(tr("查找工作区内容"), this, &Workbench::prepareSearch);
+            action->setObjectName("LoomAiSearchWorkspace");
+        }
         if (route_.imageInputEnabled && !agent_) {
             auto* attach = menu->addAction(tr("添加图片…"), this, &Workbench::chooseImage);
             attach->setObjectName("LoomAiAddImage");
@@ -242,6 +293,8 @@ void Workbench::layoutContent()
 {
     const int right = files_->arrange(width(), height());
     directory_->move(width() - directory_->width() - 11 - (files_->available() ? 35 : 0), 10);
+    scopeSearch_->move(directory_->x() - scopeSearch_->width() - 4, 11);
+    scopeSearch_->setVisible(files_->open() && canSearch());
     if (right && width() < 920 && open_) { setSidebar(false, false); return; }
     const int panel = qBound(142, width() * 37 / 100, 224);
     const int occupied = qRound(panel * progress_);
@@ -255,7 +308,7 @@ void Workbench::layoutContent()
     const int span = qMin(590, available);
     column_->setGeometry(left + (available - span) / 2, 44, span, qMax(1, height() - 53));
     const auto title = route_.model.isEmpty() ? tr("选择模型") : route_.model;
-    const auto modeSpace = mode_->isHidden() ? 0 : 74;
+    const auto modeSpace = mode_->isHidden() ? 0 : mode_->width() + 5;
     model_->setText(model_->fontMetrics().elidedText(title, Qt::ElideMiddle, qBound(20, span - 120 - modeSpace, 238)));
     updateAttachment();
 }
@@ -290,6 +343,7 @@ void Workbench::refreshModel()
     const auto read = models_.withService([this](ports::ModelSettingsPort& service) { route_ = service.current(); });
     if (!read.hasValue()) showError(QString::fromStdString(read.error().message));
     if (image_ && !route_.imageInputEnabled) clearAttachment();
+    if (questions_->currentQuestion()) updateQuestions();
     model_->setAccessibleName(tr("模型设置 %1").arg(route_.model));
     model_->setToolTip(route_.model.isEmpty() ? tr("配置模型") : tr("模型设置 · %1").arg(route_.model));
     layoutContent();
@@ -345,6 +399,7 @@ void Workbench::command(ports::SessionCommand input)
             } else if (action == Action::OpenHistory) {
                 view->drafts_.clear();
                 view->sidebar_->resetCatalog();
+                view->questions_->clearDrafts();
                 view->editor_->clear();
                 view->clearAttachment();
             }
@@ -374,6 +429,19 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
         if (turn.running) activeRun_ = turn.runId;
     if (summary_ && (previous != selected_ || !activeRun_.isEmpty() || archived_)) summary_->reject();
     turns_ = snapshot.turns;
+    if (!validExcerpt()) {
+        clearAttachment();
+        showError(tr("引用的原回答已变化，请重新选择。"));
+    }
+    presets_ = snapshot.presets;
+    questionAvailable_ = snapshot.questionAvailable;
+    if (questionAvailable_) presets_.append({"user-question", tr("用户询问")});
+    updateQuestions();
+    if (!searchRun_.isEmpty() && (scopeChanged || !searchCurrent())) invalidateSearch();
+    if (searchAvailable_ != snapshot.searchAvailable) {
+        searchAvailable_ = snapshot.searchAvailable;
+        if (!searchAvailable_ && search_ && approval_) approval_->reject();
+    }
     directory_->setVisible(!turns_.isEmpty());
     const bool modeChange = agentAvailable_ != snapshot.agentAvailable;
     if (modeChange) {
@@ -401,19 +469,27 @@ void Workbench::updateActions()
 {
     const bool running = !activeRun_.isEmpty();
     send_->setVisible(!running);
-    send_->setEnabled(subscription_ && !submitting_ && !archived_ && (!agent_ || agentAvailable_) &&
-                      !editor_->toPlainText().trimmed().isEmpty());
+    const auto presetLabelText = presetLabel();
+    const bool validMode = !agent_ || (agentAvailable_ && (preset_.isEmpty() || !presetLabelText.isEmpty()));
+    send_->setEnabled(subscription_ && !submitting_ && !archived_ && validMode && !questions_->ownsComposer() &&
+                      (!search_ || canSearch()) && !editor_->toPlainText().trimmed().isEmpty());
     stop_->setVisible(running);
     stop_->setEnabled(!stopping_ && running);
     model_->setEnabled(!submitting_);
     mode_->setVisible(agentAvailable_ || agent_);
     mode_->setEnabled(!submitting_ && !image_);
     mode_->setChecked(agent_);
-    mode_->setText(agent_ ? (agentAvailable_ ? tr("Agent") : tr("改为问答")) : tr("直接问答"));
-    mode_->setToolTip(image_ ? tr("图片输入仅支持直接问答") : agent_ ? tr("切换为直接问答") : tr("切换为 Agent 模式"));
+    const auto label = !agent_ ? tr("直接问答") : !validMode ? tr("改为问答") : preset_.isEmpty() ? tr("Agent") : presetLabelText;
+    mode_->setText(mode_->fontMetrics().elidedText(label, Qt::ElideRight, 70).replace("&", "&&"));
+    mode_->setFixedWidth(mode_->fontMetrics().horizontalAdvance(mode_->text()) + 14);
+    mode_->setToolTip(image_ ? tr("图片输入仅支持直接问答") : agent_ ? tr("%1 · 切换为直接问答").arg(label.toHtmlEscaped()) :
+                      tr("切换为 Agent 模式"));
     mode_->setAccessibleName(mode_->toolTip());
     attachment_->setEnabled(!submitting_);
+    questions_->setEnabled(questionPending_.isEmpty() && !submitting_);
+    scopeSearch_->setVisible(files_->open() && canSearch());
     editor_->setReadOnly(submitting_ || archived_);
+    completions_->setDirectoriesAvailable(canSearch() && files_->hasDirectories());
     editor_->setPlaceholderText(archived_ ? tr("恢复归档后可继续对话") : tr("想聊点什么？"));
 }
 
@@ -425,6 +501,8 @@ QString Workbench::draftKey() const
 void Workbench::setAgent(bool enabled)
 {
     if (submitting_ || approval_ || (enabled && (!agentAvailable_ || image_))) return;
+    if (!enabled && search_) clearAttachment();
+    preset_.clear();
     agent_ = enabled;
     showError({});
     updateActions();
@@ -448,14 +526,12 @@ void Workbench::decide(QString run, QString action, bool allow)
 void Workbench::send()
 {
     if (!send_->isEnabled() || !activeRun_.isEmpty() || approval_) return;
-    if (editor_->toPlainText().trimmed() == "/compact") {
-        if (openSummary()) editor_->clear();
-        return;
-    }
+    if (runExactCommand(editor_->toPlainText().trimmed())) return;
     if (route_.model.trimmed().isEmpty() || route_.endpoint.trimmed().isEmpty()) { openSettings(); return; }
     ports::SubmitIntent intent{selected_, QUuid::createUuid().toString(QUuid::WithoutBraces),
-                               editor_->toPlainText().trimmed(), route_, workspace_, file_, image_, agent_};
-    if (file_ || image_) approveAttachment(std::move(intent));
+                               editor_->toPlainText().trimmed(), route_, workspace_, file_, image_, agent_, search_,
+                               document_, preset_};
+    if (file_ || image_ || search_ || document_) approveAttachment(std::move(intent));
     else submit(std::move(intent));
 }
 

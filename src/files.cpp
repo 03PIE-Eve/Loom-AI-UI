@@ -1,4 +1,5 @@
 #include "files.hpp"
+#include "composer_menu.hpp"
 #include "presentation.hpp"
 #include "sidebar.hpp"
 
@@ -17,7 +18,7 @@ Files::Files(Workbench* owner) : owner_(owner)
 
 Files::~Files() { detach(); }
 
-void Files::mount(ports::WorkspaceBrowserPort& source, pr::CancellationToken lifetime)
+void Files::mount(ports::WorkspaceBrowserPort& source, pr::CancellationToken lifetime, Directories directories)
 {
     detach();
     if (lifetime.isCancellationRequested()) return;
@@ -32,7 +33,9 @@ void Files::mount(ports::WorkspaceBrowserPort& source, pr::CancellationToken lif
             if (auto* view = current(revision))
                 view->owner_->command({ports::SessionAction::SetWorkspaceRoot, view->scope_.workspaceId, path});
         },
-        {},
+        [current](quint64 revision, QString directory) {
+            if (auto* view = current(revision)) view->directory_ = std::move(directory);
+        },
         [current](quint64 revision, QString path, QByteArray digest) {
             if (auto* view = current(revision); view && !view->scope_.root.identity.isEmpty() &&
                 digest.size() == 64 && !path.isEmpty()) {
@@ -48,16 +51,21 @@ void Files::mount(ports::WorkspaceBrowserPort& source, pr::CancellationToken lif
     widget.setAutoFillBackground(true);
     widget.installEventFilter(this);
     lifetime_ = lifetime;
+    directories_ = std::move(directories);
     panel_ = std::move(candidate);
     panel_->setScope(scope_);
     toggle_->show();
+    owner_->updateActions();
     owner_->layoutContent();
 }
 
 void Files::detach()
 {
     ++scope_.revision;
+    directory_.clear();
     if (!panel_) return;
+    cancelDirectories();
+    directories_.reset();
     auto& widget = panel_->widget();
     widget.removeEventFilter(this);
     widget.hide();
@@ -66,6 +74,7 @@ void Files::detach()
     toggle_->hide();
     toggle_->setChecked(false);
     owner_->invalidateFile();
+    owner_->updateActions();
     owner_->layoutContent();
 }
 
@@ -83,6 +92,9 @@ void Files::render(const ports::SessionSnapshot& state)
     if (sessionId_ == state.selectedId && scope_.workspaceId == next.workspaceId &&
         scope_.root.path == next.root.path && scope_.root.identity == next.root.identity) return;
     sessionId_ = state.selectedId;
+    directory_.clear();
+    cancelDirectories();
+    owner_->completions_->cancelDirectoryLookup();
     next.revision = scope_.revision + 1;
     scope_ = next;
     owner_->invalidateFile();
@@ -118,6 +130,39 @@ void Files::hidePanel()
     if (open()) panel_->widget().hide();
 }
 
+void Files::reveal(const ports::WorkspaceBrowserTarget& target, const QString& query)
+{
+    if (!available() || !scope_.available || scope_.root.identity.isEmpty()) return;
+    if (!open()) toggle();
+    if (open()) panel_->open(target, query);
+}
+
+void Files::requestDirectories(quint64 epoch, const QString& directory)
+{
+    cancelDirectories();
+    if (!directories_ || !owner_->canSearch()) return;
+    listing_ = pr::CancellationSource();
+    const auto token = listing_.token();
+    const auto result = std::make_shared<ports::WorkspaceListing>();
+    directories_->invoke([root = scope_.root, directory, token, result](ports::WorkspaceFilesPort& provider) {
+        return provider.list(root, directory, token, result);
+    }).thenOn(owner_->scheduler_, [view = QPointer<Files>(this), epoch, directory, token, result,
+                                   revision = scope_.revision](const pr::Result<void>& outcome) {
+        if (!view || token.isCancellationRequested() || !view->owner_->canSearch() ||
+            revision != view->scope_.revision) return;
+        QStringList paths;
+        if (outcome.hasValue()) {
+            for (const auto& entry : result->entries) {
+                if (!entry.directory) continue;
+                paths.append(directory.isEmpty() ? entry.name : directory + '/' + entry.name);
+            }
+        }
+        view->owner_->completions_->setDirectoryCandidates(epoch, paths);
+    });
+}
+
+void Files::cancelDirectories() { listing_.requestCancel(); }
+
 bool Files::eventFilter(QObject* object, QEvent* event)
 {
     if (panel_ && object == &panel_->widget()) {
@@ -126,6 +171,7 @@ bool Files::eventFilter(QObject* object, QEvent* event)
             owner_->layoutContent();
         }
         if (event->type() == QEvent::Hide && available()) {
+            directory_.clear();
             ++scope_.revision;
             panel_->setScope(scope_);
         }
@@ -149,10 +195,11 @@ void FilesConnection::bind(Files* view)
     mount();
 }
 
-void FilesConnection::attach(Browser source, pr::CancellationToken lifetime)
+void FilesConnection::attach(Browser source, pr::CancellationToken lifetime, Directories directories)
 {
     detach();
     source_ = std::move(source);
+    directories_ = std::move(directories);
     lifetime_ = lifetime;
     mount();
 }
@@ -161,12 +208,15 @@ void FilesConnection::detach()
 {
     if (view_) view_->detach();
     source_.reset();
+    directories_.reset();
 }
 
 void FilesConnection::mount()
 {
     if (!view_ || !source_ || lifetime_.isCancellationRequested()) return;
-    const auto mounted = source_->withService([this](ports::WorkspaceBrowserPort& port) { view_->mount(port, lifetime_); });
+    const auto mounted = source_->withService([this](ports::WorkspaceBrowserPort& port) {
+        view_->mount(port, lifetime_, directories_);
+    });
     if (!mounted.hasValue() && view_) view_->detach();
 }
 } // namespace loom::chat

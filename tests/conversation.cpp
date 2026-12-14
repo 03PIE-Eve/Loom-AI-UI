@@ -1,5 +1,6 @@
 #include "workbench.hpp"
 #include "files.hpp"
+#include "workspace_search_view.hpp"
 #include <plugin_runtime/qt/scheduler.hpp>
 
 #include <QApplication>
@@ -72,6 +73,12 @@ struct SessionsStub final : SessionPort {
     int decisions = 0;
     bool approved = false;
     pr::Promise<void> acceptance;
+    pr::Promise<void> searchReady;
+    WorkspaceSearchArtifact artifact;
+    int searchRequests = 0;
+    QString stepId;
+    bool stepChecked = false;
+    QVector<UserQuestionSubmission> answers;
 
     std::unique_ptr<SessionSubscription> subscribe(std::function<void(const SessionSnapshot&)> handler) override
     {
@@ -110,6 +117,27 @@ struct SessionsStub final : SessionPort {
         decisionRun = run;
         decisionId = action;
         approved = allow;
+        return pr::completedTask();
+    }
+    pr::Task<void> openSearchArtifact(QString session, QString run,
+                                       std::shared_ptr<WorkspaceSearchArtifact> out) override
+    {
+        CHECK(session == state.selectedId && run == "search");
+        ++searchRequests;
+        *out = artifact;
+        return searchReady.task();
+    }
+    pr::Task<void> checkStep(QString, QString id, bool checked) override
+    {
+        stepId = id;
+        stepChecked = checked;
+        return pr::completedTask();
+    }
+    pr::Task<void> respond(UserQuestionBatch batch, UserQuestionSubmission answer, ModelRoute route) override
+    {
+        CHECK(batch.scope.conversationId == state.selectedId && !route.model.isEmpty());
+        CHECK(!userQuestionSubmissionDigest(batch, answer).isEmpty());
+        answers.append(answer);
         return pr::completedTask();
     }
 };
@@ -448,13 +476,18 @@ struct BrowserStub final : WorkspaceBrowserPort {
     WorkspaceBrowserCallbacks callbacks;
     WorkspaceBrowserScope scope;
     QPointer<QWidget> content;
+    QString opened, query;
     struct Panel final : WorkspaceBrowserPanel {
         BrowserStub* owner;
         QWidget frame;
         explicit Panel(BrowserStub* source) : owner(source) { owner->content = &frame; }
         QWidget& widget() noexcept override { return frame; }
         void setScope(const WorkspaceBrowserScope& current) override { owner->scope = current; }
-        void open(const WorkspaceBrowserTarget&, const QString&) override {}
+        void open(const WorkspaceBrowserTarget& target, const QString& query) override
+        {
+            owner->opened = std::get<WorkspaceMatch>(target).relativeFile;
+            owner->query = query;
+        }
     };
 
     std::unique_ptr<WorkspaceBrowserPanel> create(WorkspaceBrowserCallbacks actions) override
@@ -680,6 +713,319 @@ void enhanced()
     CHECK(child<QTextBrowser>(*scene.view, "LoomAiReply")->textCursor().selectedText() == "结果");
 }
 
+void search()
+{
+    Scene scene;
+    auto& port = *scene.sessions;
+    auto browser = std::make_shared<BrowserStub>();
+    pr::CancellationSource lifetime;
+    scene.view->files()->mount(*browser, lifetime.token());
+    port.state.selectedWorkspaceId = "ws";
+    port.state.selectedId = "A";
+    port.state.workspaces = {{"ws", "项目", "D:/workspace", "verified"}};
+    port.state.agentAvailable = true;
+    port.state.searchAvailable = true;
+    port.publish();
+    scene.view->resize(425, 486);
+    scene.button("LoomAiFiles")->click();
+    wait();
+    browser->callbacks.directorySelected(browser->scope.revision, "subdir");
+    CHECK(scene.button("LoomAiSearchInDirectory")->isVisible());
+    scene.button("LoomAiSearchInDirectory")->click();
+    wait();
+    CHECK(scene.editor()->isVisible() && scene.button("LoomAiMode")->isChecked());
+    scene.editor()->setPlainText("查找词条");
+    scene.button("LoomAiSend")->click();
+    wait();
+    CHECK(child<QLabel>(*scene.view, "LoomAiConfirmMessage")->text().contains("subdir"));
+    scene.button("LoomAiApprove")->click();
+    wait();
+    CHECK(port.submissions.size() == 1);
+    const auto& intent = port.submissions.first();
+    CHECK(intent.search && intent.agent && !intent.file && !intent.image);
+    CHECK(intent.search->workspaceId == "ws" && intent.search->rootIdentity == "verified");
+    CHECK(intent.search->relativeDirectory == "subdir");
+    port.acceptance.resolve();
+    wait();
+    CHECK(!scene.button("LoomAiRemoveAttachment")->isVisible());
+    const auto digest = workspaceSearchScopeDigest({"ws", {"D:/workspace", "verified"}, "subdir"});
+    QJsonObject match{{"file", "subdir/test.txt"}, {"line", 1}, {"sha256", QString(64, 'a')}};
+    QJsonObject metadata{{"version", 1}, {"workspace", "ws"}, {"query", "test"}, {"directory", "subdir"},
+                         {"scope_sha256", QString::fromLatin1(digest)}, {"truncated", true},
+                         {"skipped_files", 0}, {"hits", QJsonArray{match}}};
+    SessionTurn turn{"search", "查找词条", "结果"};
+    turn.searchMetadata = QString::fromUtf8(QJsonDocument(metadata).toJson(QJsonDocument::Compact));
+    turn.hasSearchArtifact = true;
+    turn.agent = true;
+    match.insert("excerpt", "A test");
+    auto other = match;
+    other.insert("file", "subdir/second.txt");
+    other.insert("excerpt", "second test");
+    const QJsonObject result{{"kind", "literal"}, {"truncated", false}, {"skipped_files", 0},
+                             {"hits", QJsonArray{match, other}}};
+    port.artifact.body = QJsonDocument(result).toJson(QJsonDocument::Compact);
+    port.artifact.sha256 = workspaceSearchArtifactDigest(port.artifact.body);
+    port.state.turns = {turn};
+    port.publish();
+    wait();
+    scene.button("LoomAiSearchResults")->click();
+    wait();
+    CHECK(port.searchRequests == 1);
+    port.state.selectedId = "B";
+    port.state.turns.clear();
+    port.publish();
+    port.searchReady.resolve();
+    wait();
+    CHECK(!scene.view->findChild<QDialog*>("LoomAiWorkspaceSearchResults"));
+    port.state.selectedId = "A";
+    port.state.turns = {turn};
+    port.publish();
+    scene.button("LoomAiSearchResults")->click();
+    wait();
+    auto* hits = child<QListWidget>(*scene.view, "LoomAiWorkspaceSearchResultRows");
+    CHECK(hits->count() == 2);
+    hits->setCurrentRow(1);
+    CHECK(child<QPlainTextEdit>(*scene.view, "LoomAiWorkspaceSearchResultExcerpt")->toPlainText() == "second test");
+    scene.button("LoomAiOpenWorkspaceSearchMatch")->click();
+    wait();
+    CHECK(browser->opened == "subdir/second.txt" && browser->query == "test");
+    scene.button("LoomAiFiles")->click();
+    wait();
+    browser->opened.clear();
+    port.state.workspaces[0].rootIdentity = "changed";
+    port.artifact.sha256 = QByteArray(64, '0');
+    port.publish();
+    scene.button("LoomAiSearchResults")->click();
+    wait();
+    CHECK(child<QListWidget>(*scene.view, "LoomAiWorkspaceSearchResultRows")->count() == 1);
+    scene.button("LoomAiOpenWorkspaceSearchMatch")->click();
+    wait();
+    CHECK(browser->opened.isEmpty() && child<QLabel>(*scene.view, "LoomAiError")->isVisible());
+    scene.view->files()->detach();
+}
+
+struct DirectoryStub final : WorkspaceFilesPort {
+    QStringList requested;
+    pr::Task<void> identify(QString, pr::CancellationToken, std::shared_ptr<WorkspaceRoot>) override
+    { throw std::runtime_error("unexpected root change"); }
+    pr::Task<void> readText(WorkspaceRoot, QString, QByteArray, pr::CancellationToken,
+                            std::shared_ptr<WorkspaceText>) override
+    { throw std::runtime_error("unexpected text read"); }
+    pr::Task<void> list(WorkspaceRoot root, QString relative, pr::CancellationToken,
+                        std::shared_ptr<WorkspaceListing> out) override
+    {
+        CHECK(root.identity == "verified");
+        requested.append(relative);
+        out->entries = {{"../escape", true}, {"private.txt", false}, {relative.isEmpty() ? "docs" : "manual", true}};
+        return pr::completedTask();
+    }
+};
+
+void completions()
+{
+    Scene scene;
+    auto& port = *scene.sessions;
+    auto* editor = scene.editor();
+    editor->setFocus();
+    editor->insertPlainText("/model");
+    wait();
+    auto* choices = child<QListWidget>(*scene.view, "LoomAiComposerMenu");
+    CHECK(choices->isVisible() && choices->count() == 1);
+    QTest::keyClick(editor, Qt::Key_Return);
+    wait();
+    CHECK(editor->toPlainText().isEmpty() && choices->isHidden());
+    auto* model = child<QDialog>(*scene.view, "LoomAiModelSettings");
+    CHECK(model->isVisible());
+    model->reject();
+    wait();
+    scene.view->activateWindow();
+    editor->setFocus();
+    wait();
+    auto directory = std::make_shared<DirectoryStub>();
+    auto provider = scene.services.stage<WorkspaceFilesPort>({workspaceFilesKey}, directory).value();
+    CHECK(provider.publish().hasValue());
+    BrowserStub browser;
+    pr::CancellationSource lifetime;
+    scene.view->files()->mount(browser, lifetime.token(), scene.services.find<WorkspaceFilesPort>({workspaceFilesKey}).value());
+    port.state.selectedWorkspaceId = "ws";
+    port.state.workspaces = {{"ws", "项目", "D:/workspace", "verified"}};
+    port.state.agentAvailable = true;
+    port.state.searchAvailable = true;
+    port.publish();
+    editor->insertPlainText("在此查找 @do");
+    wait();
+    CHECK(choices->isVisible() && choices->count() == 1);
+    CHECK(choices->currentItem()->text() == "docs/");
+    QTest::keyClick(editor, Qt::Key_Tab);
+    wait();
+    CHECK(directory->requested.size() == 2 && directory->requested.last() == "docs");
+    CHECK(choices->currentItem()->text() == "manual/");
+    QTest::keyClick(editor, Qt::Key_Return);
+    wait();
+    CHECK(scene.button("LoomAiMode")->isChecked());
+    CHECK(scene.button("LoomAiRemoveAttachment")->accessibleName().contains("docs/manual"));
+    CHECK(editor->toPlainText().trimmed() == "在此查找");
+    CHECK(port.submissions.isEmpty());
+    scene.view->files()->detach();
+    CHECK(!scene.button("LoomAiRemoveAttachment")->isVisible());
+    (void)provider.retire();
+    (void)provider.release();
+}
+
+void documents()
+{
+    Scene scene;
+    auto& port = *scene.sessions;
+    auto action = [&](const char* name) {
+        scene.button("LoomAiMore")->click();
+        wait();
+        auto* menu = child<QMenu>(*scene.view, "LoomAiActions");
+        child<QAction>(*menu, name)->trigger();
+        menu->close();
+        wait();
+    };
+    QTemporaryDir dir;
+    CHECK(dir.isValid());
+    auto choose = [&](const QByteArray& bytes) {
+        const auto path = dir.filePath("local.md");
+        QFile file(path);
+        CHECK(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size());
+        file.close();
+        action("LoomAiAddDocument");
+        auto* picker = child<QFileDialog>(*scene.view, "LoomAiDocumentPicker");
+        CHECK(QMetaObject::invokeMethod(picker, "fileSelected", Qt::DirectConnection, Q_ARG(QString, path)));
+        picker->reject();
+        wait();
+    };
+    choose(QByteArray(32, '\0'));
+    CHECK(!scene.button("LoomAiRemoveAttachment")->isVisible());
+    choose("文档内容");
+    CHECK(scene.button("LoomAiRemoveAttachment")->isVisible());
+    scene.editor()->setPlainText("总结");
+    scene.button("LoomAiSend")->click();
+    wait();
+    CHECK(port.submissions.isEmpty());
+    scene.button("LoomAiApprove")->click();
+    wait();
+    CHECK(port.submissions.size() == 1);
+    auto document = port.submissions.first().document;
+    CHECK(document && document->utf8 == "文档内容" && document->name == "local.md");
+    CHECK(document->approvedModel == scene.models->route.model && document->approvedEndpoint == scene.models->route.endpoint);
+    port.acceptance.resolve();
+    wait();
+    port.state.selectedId = "A";
+    port.state.turns = {{"first", "问题", "完整\r\n公开回答"}, {"pending", "另一个问题", "中断", {}, false, true}};
+    port.publish();
+    auto excerpt = [&] {
+        action("LoomAiAddExcerpt");
+        auto* source = child<QPlainTextEdit>(*scene.view, "LoomAiExcerptSource");
+        CHECK(source->toPlainText() == "完整\n公开回答");
+        auto cursor = source->textCursor();
+        cursor.setPosition(3);
+        cursor.setPosition(5, QTextCursor::KeepAnchor);
+        source->setTextCursor(cursor);
+        scene.button("LoomAiUseExcerpt")->click();
+        wait();
+    };
+    excerpt();
+    scene.editor()->setPlainText("只引用两字");
+    scene.button("LoomAiSend")->click();
+    wait();
+    port.state.turns.first().answer = "已更新";
+    port.publish();
+    wait();
+    CHECK(!scene.view->findChild<QDialog*>("LoomAiApproveAttachment") && port.submissions.size() == 1);
+    CHECK(!scene.button("LoomAiRemoveAttachment")->isVisible());
+    port.state.turns.first().answer = "完整\n公开回答";
+    port.publish();
+    excerpt();
+    scene.button("LoomAiSend")->click();
+    wait();
+    scene.button("LoomAiApprove")->click();
+    wait();
+    CHECK(port.submissions.size() == 2);
+    document = port.submissions.last().document;
+    CHECK(document && document->name.contains("first") && document->utf8 == "公开");
+}
+
+void presets()
+{
+    Scene scene;
+    auto& port = *scene.sessions;
+    port.state.agentAvailable = true;
+    port.state.questionAvailable = true;
+    port.state.presets = {{"plan", "制定计划"}, {"skill-routing", "自动选择技能"}};
+    port.publish();
+    auto* editor = scene.editor();
+    editor->setFocus();
+    editor->insertPlainText("/plan");
+    QTest::keyClick(editor, Qt::Key_Return);
+    wait();
+    CHECK(scene.button("LoomAiMode")->isChecked());
+    editor->setPlainText("先制定计划");
+    scene.button("LoomAiSend")->click();
+    wait();
+    CHECK(port.submissions.size() == 1 && port.submissions[0].agent && port.submissions[0].presetId == "plan");
+    port.acceptance.resolve();
+    wait();
+    SessionTurn turn{"plan-run", "先制定计划", "计划如下"};
+    turn.events = {{"step1", "plan_step", "检查需求", false}, {"step2", "plan_step", "制定计划", true}};
+    turn.agent = true;
+    turn.presetId = "plan";
+    port.state.selectedId = "A";
+    port.state.turns = {turn};
+    port.publish();
+    wait();
+    CHECK(child<QLabel>(*scene.view, "LoomAiPlanProgress")->text().contains("1 / 2"));
+    auto* item = child<QCheckBox>(*scene.view, "LoomAiPlanStep");
+    item->click();
+    wait();
+    CHECK(port.stepId == "step1" && port.stepChecked && !item->isChecked());
+    port.state.turns.first().events.first().checked = true;
+    port.publish();
+    CHECK(child<QLabel>(*scene.view, "LoomAiPlanProgress")->text().contains("2 / 2"));
+    editor->setPlainText("答复");
+    port.state.presets.clear();
+    port.publish();
+    CHECK(!scene.button("LoomAiSend")->isEnabled());
+    scene.button("LoomAiMode")->click();
+    CHECK(scene.button("LoomAiSend")->isEnabled());
+    editor->clear();
+    editor->setFocus();
+    editor->insertPlainText("/ask");
+    QTest::keyClick(editor, Qt::Key_Return);
+    wait();
+    editor->setPlainText("先向我询问");
+    scene.button("LoomAiSend")->click();
+    wait();
+    CHECK(port.submissions.size() == 2 && port.submissions.last().presetId == "user-question");
+    SessionTurn pending{"ask-run", "先向我询问", {}};
+    pending.agent = true;
+    pending.presetId = "user-question";
+    pending.model = scene.models->route.model;
+    pending.endpoint = scene.models->route.endpoint;
+    pending.question = UserQuestionBatch{{"history", "A", {}, "ask-run"}, 1, "call1",
+        {{"q1", "使用什么语言？", {}, {}, false}, {"q2", "可选补充", {}, {}, false}}};
+    port.state.turns.append(pending);
+    port.state.busy = true;
+    port.publish();
+    wait();
+    CHECK(!editor->isVisible());
+    child<QPlainTextEdit>(*scene.view, "LoomAiQuestionCustomText")->setPlainText("中文");
+    scene.button("LoomAiQuestionNext")->click();
+    scene.button("LoomAiQuestionSkip")->click();
+    scene.button("LoomAiSubmitQuestion")->click();
+    scene.button("LoomAiSubmitQuestion")->click();
+    wait();
+    CHECK(port.answers.size() == 1 && port.answers[0].answers[0].customText == "中文" && port.answers[0].answers[1].skipped);
+    port.state.turns.last().question.reset();
+    port.state.turns.last().answer = "完成";
+    port.state.busy = false;
+    port.publish();
+    wait();
+    CHECK(editor->isVisible());
+}
+
 void preview()
 {
     const auto font = QFontDatabase::addApplicationFont("C:/Windows/Fonts/msyh.ttc");
@@ -751,6 +1097,10 @@ int main(int argc, char** argv)
         browser();
         imageInput();
         enhanced();
+        search();
+        completions();
+        documents();
+        presets();
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "UI test failed: " << e.what() << '\n';

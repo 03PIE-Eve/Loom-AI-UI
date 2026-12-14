@@ -1,0 +1,151 @@
+#include "workbench.hpp"
+#include "composer_menu.hpp"
+#include "files.hpp"
+#include "sidebar.hpp"
+
+#include <QPlainTextEdit>
+#include <QDialog>
+#include <QVBoxLayout>
+#include <loom_ai/skills.hpp>
+#include <QSet>
+#include <algorithm>
+
+namespace loom::chat {
+namespace {
+const QSet<QString> builtins{"new", "sessions", "find", "model", "agent", "direct", "search", "files", "image", "attach", "compact"};
+
+QString commandName(const QString& id)
+{
+    if (id == "user-question") return "ask";
+    if (!ports::isSkillPreset(id)) return id;
+    const auto skill = ports::skillCommandName(id);
+    return builtins.contains(skill.toLower()) || skill == "ask" ? QString{} : skill;
+}
+} // namespace
+
+void Workbench::installCompletions(QVBoxLayout* stack)
+{
+    auto choices = [this](QChar trigger) {
+        QVector<ComposerMenu::Choice> options;
+        if (submitting_ || archived_) return options;
+        if (trigger == '/') {
+            options = {{"new", tr("/new　新建会话")}, {"sessions", tr("/sessions　搜索已有会话")},
+                       {"model", tr("/model　模型设置…")}};
+            if (!turns_.isEmpty()) options.append({"find", tr("/find　目录与查找")});
+            if ((summaryState_.available || !summaryState_.activeText.isEmpty()) &&
+                !selected_.isEmpty() && activeRun_.isEmpty()) options.append({"compact", tr("/compact　会话摘要…")});
+            if (agent_) options.append({"direct", tr("/direct　直接问答")});
+            else if (agentAvailable_ && !image_) options.append({"agent", tr("/agent　切换到 Agent")});
+            if (canSearch()) options.append({"search", tr("/search　查找工作区内容")});
+            if (files_->available()) options.append({"files", tr("/files　浏览工作区文件")});
+            if (route_.imageInputEnabled && !agent_) options.append({"image", tr("/image　添加本地图片…")});
+            if (acceptsAttachment()) options.append({"attach", tr("/attach　添加本地文档…")});
+            if (agentAvailable_ && !file_ && !image_ && !document_ && !search_) {
+                for (const auto& preset : presets_) {
+                    const auto command = commandName(preset.id);
+                    if (command.isEmpty()) continue;
+                    options.append({"preset:" + preset.id, "/" + command + "　" + preset.label});
+                }
+            }
+        } else {
+            if (acceptsAttachment()) {
+                options.append({"attach", tr("本地文档…")});
+                for (auto it = turns_.crbegin(); it != turns_.crend(); ++it) {
+                    if (it->answer.isEmpty() || it->running || it->cancelled || !it->error.isEmpty() || it->question) continue;
+                    options.append({"excerpt:" + it->runId, tr("引用回答 · %1").arg(it->answer.left(120).simplified().left(64))});
+                }
+            }
+            if (route_.imageInputEnabled && !agent_) options.append({"image", tr("本地图片…")});
+            if (files_->available()) options.append({"files", tr("浏览工作区文件…")});
+        }
+        return options;
+    };
+    completions_ = new ComposerMenu(editor_, choices, [this](const QString& action) { runCommand(action); },
+        [this](quint64 epoch, const QString& directory) { files_->requestDirectories(epoch, directory); },
+        [this] { files_->cancelDirectories(); },
+        [this](int start, const QString& directory, const QString& mention) {
+            if (!canSearch() || editor_->toPlainText().mid(start, mention.size()) != mention) return;
+            // Transfer the local selection to the explicit scope chip. Do not leak the path into the prompt.
+            auto cursor = editor_->textCursor();
+            cursor.setPosition(start);
+            cursor.setPosition(start + mention.size(), QTextCursor::KeepAnchor);
+            cursor.removeSelectedText();
+            editor_->setTextCursor(cursor);
+            selectDirectory(directory);
+        });
+    stack->addWidget(completions_);
+}
+
+bool Workbench::runExactCommand(const QString& input)
+{
+    if (!input.startsWith('/') || input.size() < 2) return false;
+    const auto name = input.mid(1).toLower();
+    if (name == "compact") {
+        if (openSummary()) editor_->clear();
+        return true;
+    }
+    if (builtins.contains(name)) {
+        editor_->clear();
+        runCommand(name);
+        return true;
+    }
+    QString selected;
+    for (const auto& preset : presets_) {
+        if (name != commandName(preset.id).toLower()) continue;
+        if (!selected.isEmpty()) { showError(tr("有多项同名预设，请从候选中选择。")); return true; }
+        selected = preset.id;
+    }
+    if (!selected.isEmpty()) {
+        editor_->clear();
+        choosePreset(selected);
+        return true;
+    }
+    if (name == "plan" || name == "ask" || name == "skill-routing" || name == "analysis") {
+        showError(tr("当前未提供该 Agent 预设。"));
+        return true;
+    }
+    return false;
+}
+
+void Workbench::runCommand(const QString& action)
+{
+    if (submitting_ || approval_ || archived_) return;
+    if (action == "new") sidebar_->createSession();
+    else if (action == "sessions") { setSidebar(true, false); sidebar_->focusSearch(); }
+    else if (action == "model") openSettings();
+    else if (action == "attach" && acceptsAttachment()) chooseDocument();
+    else if (action.startsWith("excerpt:") && acceptsAttachment()) chooseExcerpt(action.mid(8));
+    else if (action.startsWith("preset:")) choosePreset(action.mid(7));
+    else if (action == "find") navigate();
+    else if (action == "compact") openSummary();
+    else if (action == "direct") setAgent(false);
+    else if (action == "agent" && agentAvailable_ && !image_) setAgent(true);
+    else if (action == "search" && canSearch()) prepareSearch();
+    else if (action == "files" && files_->available()) files_->showPanel();
+    else if (action == "image" && route_.imageInputEnabled && !agent_) chooseImage();
+    else showError(tr("当前会话无法执行该操作。"));
+}
+
+QString Workbench::presetLabel() const
+{
+    for (const auto& entry : presets_) if (entry.id == preset_) return entry.label;
+    return {};
+}
+
+void Workbench::choosePreset(const QString& id)
+{
+    if (submitting_ || archived_ || !agentAvailable_ || approval_ || image_) return;
+    if (!id.isEmpty()) {
+        if (file_ || document_ || search_) { showError(tr("该预设仅支持文本，请先移除本轮资料。")); return; }
+        if (std::none_of(presets_.cbegin(), presets_.cend(), [&](const auto& entry) { return entry.id == id; })) {
+            showError(tr("该预设已变化，请重新选择。"));
+            return;
+        }
+    }
+    setAgent(true);
+    preset_ = id;
+    updateActions();
+    layoutContent();
+    editor_->setFocus();
+}
+} // namespace loom::chat

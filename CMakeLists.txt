@@ -14,7 +14,9 @@ add_compile_options("$<$<CXX_COMPILER_ID:MSVC>:/utf-8>" "$<$<CXX_COMPILER_ID:MSV
 add_library(loom_conversation STATIC
     src/workbench.cpp src/presentation.cpp src/transcript.cpp src/model_settings.cpp src/sidebar.cpp
     src/summary.cpp src/files.cpp src/attachments.cpp src/session_catalog_projection.cpp
-    src/local_markdown_browser.cpp src/report.cpp src/report_pdf.cpp)
+    src/local_markdown_browser.cpp src/report.cpp src/report_pdf.cpp
+    src/search.cpp src/workspace_search_view.cpp src/composer_menu.cpp src/commands.cpp
+    src/plan_checklist.cpp src/user_question_card.cpp src/questions.cpp src/documents.cpp)
 target_link_libraries(loom_conversation PUBLIC Qt5::Widgets PluginRuntime::Qt LoomAi::Contracts)
 target_include_directories(loom_conversation PUBLIC src)
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <loom_ai/compaction.hpp>
+#include "history_excerpt.hpp"
 #include <QHash>
 #include <QPointer>
 #include <QWidget>
@@ -12,6 +13,7 @@ class QPlainTextEdit;
 class QPushButton;
 class QVariantAnimation;
 class QDialog;
+class QVBoxLayout;
 namespace loom_ai::ports { struct WorkspaceBrowserScope; }
 
 namespace loom::chat {
@@ -26,6 +28,8 @@ class Sidebar;
 class Transcript;
 class SummaryDialog;
 class Files;
+class ComposerMenu;
+class UserQuestionCard;
 
 class Workbench final : public QWidget {
 public:
@@ -42,6 +46,9 @@ protected:
 private:
     friend class Files;
     void buildComposer();
+    void installCompletions(QVBoxLayout* stack);
+    void runCommand(const QString& action);
+    bool runExactCommand(const QString& input);
     void applyTheme();
     void layoutContent();
     void setSidebar(bool open, bool animate = true);
@@ -57,11 +64,27 @@ private:
     void attachFile(const ports::WorkspaceBrowserScope&, const QString&, const QByteArray&);
     void invalidateFile();
     void chooseImage();
+    void chooseDocument();
+    void chooseExcerpt(const QString& run);
+    bool validExcerpt() const;
+    bool acceptsAttachment() const;
+    void choosePreset(const QString& id);
+    QString presetLabel() const;
+    void updateQuestions();
+    void answerQuestion(const QString& run, const QByteArray& digest, std::optional<ports::UserQuestionSubmission> answer);
+    void checkStep(QString run, QString step, bool checked);
     void clearAttachment();
     void updateAttachment();
     void approveAttachment(ports::SubmitIntent intent);
     void stop();
     void decide(QString run, QString action, bool allow);
+    bool canSearch() const;
+    void prepareSearch();
+    void selectDirectory(const QString& directory);
+    void openSearch(const QString& run);
+    void displaySearch(const ports::WorkspaceSearchArtifact* artifact);
+    void invalidateSearch();
+    bool searchCurrent() const;
     void setAgent(bool enabled);
     void navigate();
     void updateActions();
@@ -78,6 +101,16 @@ private:
     std::unique_ptr<Files> files_;
     std::optional<ports::SessionFile> file_;
     std::optional<ports::SessionImage> image_;
+    std::optional<ports::SessionSearch> search_;
+    std::optional<ports::SessionDocument> document_;
+    std::optional<HistoryExcerpt> excerpt_;
+    QVector<ports::AgentPreset> presets_;
+    QString preset_;
+    bool questionAvailable_ = false;
+    QByteArray questionPending_;
+    QString searchRun_, searchMetadata_;
+    QPointer<QDialog> searchResults_;
+    quint64 searchGeneration_ = 0;
     QPointer<QDialog> approval_;
     quint64 attachmentRevision_ = 0;
     ports::ModelRoute route_;
@@ -85,17 +118,19 @@ private:
     QString selected_, workspace_, activeRun_;
     QHash<QString, QString> drafts_;
     bool archived_ = false, submitting_ = false, stopping_ = false;
-    bool agentAvailable_ = false, agent_ = false;
+    bool agentAvailable_ = false, agent_ = false, searchAvailable_ = false;
     bool entered_ = false, open_ = false;
     qreal progress_ = 0;
     std::optional<bool> dark_;
     Sidebar* sidebar_ = nullptr;
     QPushButton* toggle_ = nullptr;
-    QPushButton *mode_ = nullptr, *directory_ = nullptr;
+    QPushButton *mode_ = nullptr, *directory_ = nullptr, *scopeSearch_ = nullptr;
     QWidget* column_ = nullptr;
     Transcript* transcript_ = nullptr;
     QFrame* composer_ = nullptr;
     QPlainTextEdit* editor_ = nullptr;
+    ComposerMenu* completions_ = nullptr;
+    UserQuestionCard* questions_ = nullptr;
     QLabel* error_ = nullptr;
     QPushButton* attachment_ = nullptr;
     QPushButton *model_ = nullptr, *send_ = nullptr, *stop_ = nullptr;

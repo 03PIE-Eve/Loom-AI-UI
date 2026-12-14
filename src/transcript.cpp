@@ -2,6 +2,7 @@
 #include "presentation.hpp"
 #include "local_markdown_browser.hpp"
 #include "report.hpp"
+#include "plan_checklist.hpp"
 
 #include <QAbstractTextDocumentLayout>
 #include <QApplication>
@@ -127,6 +128,15 @@ public:
         stack->addWidget(approval);
         reply = new Text(this, "LoomAiReply");
         stack->addWidget(reply);
+        plan = new QVBoxLayout;
+        stack->addLayout(plan);
+        planAction = [log, runId = run](const QString& step, bool value) { log->step_(runId, step, value); };
+        search = new QPushButton(tr("查看工作区检索结果"), this);
+        search->setObjectName("LoomAiSearchResults");
+        search->setProperty("inlineAction", true);
+        search->setCursor(Qt::PointingHandCursor);
+        stack->addWidget(search, 0, Qt::AlignLeft);
+        connect(search, &QPushButton::clicked, this, [this, log] { log->showResults_(run); });
         metadata = caption(this, {});
         metadata->setObjectName("LoomAiTurnMetadata");
         metadata->setWordWrap(true);
@@ -157,10 +167,21 @@ public:
         material->setText(tr("本轮资料 · %1").arg(turn.materialName));
         material->setVisible(!turn.materialName.isEmpty());
         QStringList timeline;
+        QVector<loom_ai::ports::SessionEvent> steps;
         for (const auto& event : turn.events) {
             if (event.text.isEmpty()) continue;
+            if (event.kind == "plan_step" && !event.id.isEmpty()) { steps.append(event); continue; }
             timeline.append(event.kind.isEmpty() ? event.text : event.kind + " · " + event.text);
         }
+        if (!std::equal(steps.cbegin(), steps.cend(), planSteps.cbegin(), planSteps.cend(), [](const auto& a, const auto& b) {
+                return a.id == b.id && a.text == b.text && a.checked == b.checked;
+            })) {
+            planSteps = steps;
+            delete checklist;
+            checklist = planSteps.isEmpty() ? nullptr : new PlanChecklist(planSteps, planAction, this);
+            if (checklist) plan->addWidget(checklist);
+        }
+        if (checklist) checklist->setEnabled(!turn.running && !turn.cancelled && turn.error.isEmpty());
         activity->setText(tr("执行过程（%1）").arg(timeline.size()));
         activity->setVisible(!timeline.isEmpty());
         events->setVisible(!timeline.isEmpty() && activity->isChecked());
@@ -181,7 +202,8 @@ public:
         metadata->setText(info.join("  ·  "));
         metadata->setToolTip(turn.endpoint.toHtmlEscaped());
         metadata->setVisible(!info.isEmpty());
-        const bool final = !turn.running && !turn.cancelled && turn.error.isEmpty();
+        const bool final = !turn.running && !turn.cancelled && turn.error.isEmpty() && !turn.question;
+        search->setVisible(!turn.running && !turn.searchMetadata.isEmpty());
         if (turn.answer != raw || final != complete) {
             if (preview) preview->reject();
             complete = final;
@@ -192,7 +214,7 @@ public:
         branch->setVisible(final && !raw.isEmpty());
         report->setVisible(final && !raw.isEmpty());
         copy->setVisible(!raw.isEmpty());
-        const auto message = turn.cancelled ? tr("已停止") : turn.running ?
+        const auto message = turn.question ? tr("等待你的答复") : turn.cancelled ? tr("已停止") : turn.running ?
             (raw.isEmpty() ? tr("正在等待回复…") : tr("正在生成…")) : turn.error;
         status->setText(message);
         status->setVisible(!message.isEmpty() && action.isEmpty());
@@ -202,14 +224,20 @@ public:
     bool complete = false;
     Text *prompt, *reply;
     QLabel *status, *material, *metadata, *events, *details, *author;
-    QPushButton *branch, *copy, *report, *activity;
+    QPushButton *branch, *copy, *report, *activity, *search;
     QFrame* approval;
     QStringList references;
     QPointer<Report> preview;
+    QVBoxLayout* plan;
+    QVector<loom_ai::ports::SessionEvent> planSteps;
+    std::function<void(const QString&, bool)> planAction;
+    PlanChecklist* checklist = nullptr;
 };
 
-Transcript::Transcript(QWidget* owner, std::function<void(QString, QString)> branch, Decision decide)
-    : QScrollArea(owner), branch_(std::move(branch)), decision_(std::move(decide))
+Transcript::Transcript(QWidget* owner, std::function<void(QString, QString)> branch, Decision decide,
+                       std::function<void(QString)> showResults, Decision step)
+    : QScrollArea(owner), branch_(std::move(branch)), decision_(std::move(decide)),
+      showResults_(std::move(showResults)), step_(std::move(step))
 {
     setObjectName("LoomAiTranscript");
     setAccessibleName(tr("对话记录"));

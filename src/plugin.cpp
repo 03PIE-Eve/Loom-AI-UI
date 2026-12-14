@@ -86,17 +86,21 @@ public:
         pr::Runtime browser([files](pr::Context child) {
             const auto browser = child.consume<WorkspaceBrowserPort>({workspaceBrowserKey});
             if (!browser.hasValue()) return pr::failedTask(browser.error());
-            const auto binding = child.effect([files, source = browser.value()](pr::EffectSetupContext setup) {
+            const auto directory = child.consume<WorkspaceFilesPort>({workspaceFilesKey});
+            if (!directory.hasValue()) return pr::failedTask(directory.error());
+            const auto binding = child.effect([files, source = browser.value(), listing = directory.value()]
+                                              (pr::EffectSetupContext setup) {
                 const auto cleanup = setup.addCleanup([files] {
                     files->detach();
                     return pr::completedTask();
                 });
                 if (!cleanup.hasValue()) return pr::failedTask(cleanup.error());
-                files->attach(source, setup.cancellation());
+                files->attach(source, setup.cancellation(), listing);
                 return pr::completedTask();
             }, workspaceBrowserKey);
             return binding.hasValue() ? binding.value().ready() : pr::failedTask(binding.error());
-        }, {pr::ServiceRequirement::of<WorkspaceBrowserPort>({workspaceBrowserKey})});
+        }, {pr::ServiceRequirement::of<WorkspaceBrowserPort>({workspaceBrowserKey}),
+            pr::ServiceRequirement::of<WorkspaceFilesPort>({workspaceFilesKey})});
         const auto optional = context.inject(browser);
         return optional.hasValue() ? pr::completedTask() : pr::failedTask(optional.error());
     }
