@@ -3,6 +3,7 @@
 #include "local_markdown_browser.hpp"
 #include "report.hpp"
 #include "plan_checklist.hpp"
+#include "workspace_review_dialog.hpp"
 
 #include <QAbstractTextDocumentLayout>
 #include <QApplication>
@@ -202,6 +203,8 @@ public:
         metadata->setWordWrap(true);
         metadata->setTextInteractionFlags(Qt::TextSelectableByMouse);
         stack->addWidget(metadata);
+        reviewArea = new QVBoxLayout;
+        stack->addLayout(reviewArea);
         status = caption(this, {});
         status->setWordWrap(true);
         stack->addWidget(status);
@@ -310,6 +313,32 @@ public:
         status->setVisible(!message.isEmpty() && action.isEmpty());
     }
 
+    void showFileReview(Transcript* log, const QString& value)
+    {
+        if (reviewMetadata == value) return;
+        reviewMetadata = value;
+        while (auto* item = reviewArea->takeAt(0)) {
+            delete item->widget();
+            delete item;
+        }
+        if (value.isEmpty()) return;
+        const auto text = workspaceReviewSummary(value);
+        if (text.isEmpty()) return;
+        auto* summary = caption(this, text);
+        summary->setObjectName("LoomAiWorkspaceReviewSummary");
+        summary->setProperty("runId", run);
+        summary->setWordWrap(true);
+        summary->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        reviewArea->addWidget(summary);
+        auto* open = new QPushButton(tr("查看本轮文件变更"), this);
+        open->setObjectName("LoomAiOpenWorkspaceReview");
+        open->setProperty("runId", run);
+        open->setProperty("inlineAction", true);
+        open->setCursor(Qt::PointingHandCursor);
+        connect(open, &QPushButton::clicked, this, [this, log] { log->resource_(run, "file-review"); });
+        reviewArea->addWidget(open, 0, Qt::AlignLeft);
+    }
+
     void setMaterials(QVector<Material> items, const std::function<void(Material)>& open)
     {
         QStringList citations;
@@ -348,6 +377,8 @@ public:
     }
 
     QVBoxLayout *attached, *cited;
+    QVBoxLayout* reviewArea;
+    QString reviewMetadata;
     QVector<Material> sources;
     QStringList activeCitations;
     bool hasAttachment = false;
@@ -407,6 +438,11 @@ void Transcript::updateMaterials(const QVector<Material>& items, std::function<v
     QHash<QString, QVector<Material>> byRun;
     for (const auto& item : items) byRun[item.runId].append(item);
     for (auto* row : rows_) row->setMaterials(byRun.value(row->run), preview);
+}
+
+void Transcript::updateWorkspaceReviews(const QHash<QString, QString>& info)
+{
+    for (auto* row : rows_) row->showFileReview(this, info.value(row->run));
 }
 
 void Transcript::updateResources(const QHash<QString, QString>& types)

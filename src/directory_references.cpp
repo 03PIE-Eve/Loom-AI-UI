@@ -34,7 +34,7 @@ bool Workbench::canCompleteDirectory() const
 
 void Workbench::invalidateDirectories()
 {
-    if (pendingDirectory_) pendingDirectory_->requestCancel();
+    if (!mentions_.isEmpty() && pendingScope_) pendingScope_->requestCancel();
     if (!mentions_.isEmpty() && approval_) approval_->reject();
 }
 

@@ -15,6 +15,7 @@
 #include <loom_ai/title_session.hpp>
 #include <loom_ai/workflow_session.hpp>
 #include <loom_ai/workspace_search_skill_session.hpp>
+#include <loom_ai/workspace_review_session.hpp>
 #include "history_excerpt.hpp"
 #include <QHash>
 #include <QPointer>
@@ -22,6 +23,7 @@
 #include <optional>
 
 class QFrame;
+class QCheckBox;
 class QLabel;
 class QPlainTextEdit;
 class QPushButton;
@@ -52,6 +54,7 @@ using Retries = std::optional<pr::ServiceRef<ports::RetrySessionPort>>;
 using SearchSkills = std::optional<pr::ServiceRef<ports::WorkspaceSearchSkillSessionPort>>;
 using DirectoryReferences = std::optional<pr::ServiceRef<ports::DirectoryReferenceSessionPort>>;
 using MaterialPreviews = std::optional<pr::ServiceRef<ports::MaterialPreviewSessionPort>>;
+using WorkspaceReviews = std::optional<pr::ServiceRef<ports::WorkspaceReviewSessionPort>>;
 using Scheduler = std::shared_ptr<pr::IScheduler>;
 
 class Sidebar;
@@ -84,6 +87,7 @@ public:
     void bindSearchSkills(SearchSkills source);
     void bindDirectoryReferences(DirectoryReferences source);
     void bindMaterialPreviews(MaterialPreviews source);
+    void bindWorkspaceReviews(WorkspaceReviews source);
 
 protected:
     void resizeEvent(QResizeEvent*) override;
@@ -159,6 +163,15 @@ private:
     void previewMaterial(ports::MaterialReference);
     void closeMaterialPreview();
     bool currentMaterial(const ports::MaterialReference&) const;
+    void buildFileReview(QVBoxLayout* stack);
+    void refreshFileReview();
+    void revokeFileReview();
+    bool validateFileReview();
+    std::optional<ports::WorkspaceReviewGrant> fileReviewGrant() const;
+    QVector<ports::WorkspaceReviewInfo> reviewRecords() const;
+    void updateFileReviewCards();
+    void openFileReview(const QString& run);
+    void closeFileReview();
     QString searchToolGeneration() const;
     bool currentSearchSkill(const ports::SubmitIntent& intent, const QString& generation) const;
     static QString displayPreset(const ports::AgentPreset& preset);
@@ -282,7 +295,13 @@ private:
     QHash<QString, Draft> drafts_;
     QVector<Mention> mentions_;
     DirectoryReferences directoryReferences_;
-    std::optional<pr::CancellationSource> pendingDirectory_;
+    std::optional<pr::CancellationSource> pendingScope_;
+    WorkspaceReviews workspaceReviews_;
+    QCheckBox* reviewThisTurn_ = nullptr;
+    QLabel* reviewNotice_ = nullptr;
+    std::optional<ports::WorkspaceReviewGrant> reviewChoice_;
+    std::optional<ports::WorkspaceReviewInfo> reviewedRun_;
+    QPointer<QDialog> reviewDialog_;
     MaterialPreviews materialPreviews_;
     std::optional<ports::MaterialReference> materialSource_;
     QPointer<QDialog> materialDialog_;

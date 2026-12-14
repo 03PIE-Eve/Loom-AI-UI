@@ -65,6 +65,7 @@ struct Connections {
     using SearchSkills = Connection<ports::WorkspaceSearchSkillSessionPort>;
     using Directories = Connection<ports::DirectoryReferenceSessionPort>;
     using Previews = Connection<ports::MaterialPreviewSessionPort>;
+    using FileReviews = Connection<ports::WorkspaceReviewSessionPort>;
     std::shared_ptr<FilesConnection> files = std::make_shared<FilesConnection>();
     std::shared_ptr<Catalog> catalog = std::make_shared<Catalog>(&Workbench::bindModelCatalog);
     std::shared_ptr<Details> details = std::make_shared<Details>(&Workbench::bindDetails);
@@ -81,6 +82,7 @@ struct Connections {
     std::shared_ptr<SearchSkills> searchSkills = std::make_shared<SearchSkills>(&Workbench::bindSearchSkills);
     std::shared_ptr<Directories> directories = std::make_shared<Directories>(&Workbench::bindDirectoryReferences);
     std::shared_ptr<Previews> previews = std::make_shared<Previews>(&Workbench::bindMaterialPreviews);
+    std::shared_ptr<FileReviews> fileReviews = std::make_shared<FileReviews>(&Workbench::bindWorkspaceReviews);
     void bind(Workbench* view)
     {
         files->bind(view->files());
@@ -99,6 +101,7 @@ struct Connections {
         searchSkills->bind(view);
         directories->bind(view);
         previews->bind(view);
+        fileReviews->bind(view);
     }
 };
 } // namespace loom::chat

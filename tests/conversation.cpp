@@ -9,6 +9,7 @@
 #include <QComboBox>
 #include <QCryptographicHash>
 #include <QCheckBox>
+#include <QDateTime>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFileDialog>
@@ -1480,6 +1481,342 @@ void materialPreview()
     scene.view->bindMaterialPreviews({});
     (void)provider.retire();
     (void)provider.release();
+}
+
+struct FileReviewStub final : WorkspaceReviewSessionPort {
+    QString generation;
+    QVector<WorkspaceReviewInfo> rows, previews;
+    QVector<SubmitIntent> sent;
+    WorkspaceReviewGrant grant;
+    QVector<DirectoryReference> refs;
+    pr::CancellationToken cancellation;
+    pr::Promise<void> accepted, loaded;
+    WorkspaceReviewReport report;
+
+    QString reviewGeneration() const override { return generation; }
+    pr::Task<void> submitWithReview(SubmitIntent input, WorkspaceReviewGrant scope,
+                                   QVector<DirectoryReference> directories, pr::CancellationToken token) override
+    {
+        sent.append(std::move(input));
+        grant = std::move(scope);
+        refs = std::move(directories);
+        cancellation = token;
+        return accepted.task();
+    }
+    QVector<WorkspaceReviewInfo> reviews(QString) const override { return rows; }
+    pr::Task<void> previewReview(WorkspaceReviewInfo item, std::shared_ptr<WorkspaceReviewReport> data) override
+    {
+        previews.append(std::move(item));
+        *data = report;
+        return loaded.task();
+    }
+};
+
+struct FileReviewScene : Scene {
+    SessionsStub& port = *sessions;
+    SessionSnapshot& state = port.state;
+    std::shared_ptr<FileReviewStub> service = std::make_shared<FileReviewStub>();
+    pr::ProviderHandle provider = services.stage<WorkspaceReviewSessionPort>({workspaceReviewSessionKey}, service).value();
+    QCheckBox* check = child<QCheckBox>(*view, "LoomAiReviewThisTurn");
+
+    FileReviewScene()
+    {
+        CHECK(check->isHidden());
+        CHECK(provider.publish().hasValue());
+        view->bindWorkspaceReviews(services.find<WorkspaceReviewSessionPort>({workspaceReviewSessionKey}).value());
+        CHECK(check->isHidden());
+        state.selectedId = "A";
+        state.sessions = {{"A", "会话", "ws"}};
+        state.selectedWorkspaceId = "ws";
+        state.workspaces = {{"ws", "项目", "D:/workspace", "verified"}};
+        port.publish();
+        CHECK(check->isHidden());
+        service->generation = "files:1";
+        port.publish();
+        CHECK(check->isVisible() && check->isEnabled() && !check->isChecked());
+    }
+    ~FileReviewScene()
+    {
+        view->bindWorkspaceReviews({});
+        (void)provider.retire();
+        (void)provider.release();
+    }
+    void fail()
+    {
+        service->accepted.reject(pr::makeError(pr::ErrorCode::InvalidArgument, "未受理"));
+        wait();
+        service->accepted = pr::Promise<void>();
+    }
+};
+
+void workspaceReview()
+{
+    FileReviewScene scene;
+    auto* check = scene.check;
+    auto* notice = child<QLabel>(*scene.view, "LoomAiWorkspaceReviewNotice");
+    auto* editor = scene.editor();
+    const auto send = [&] { scene.button("LoomAiSend")->click(); wait(); };
+    auto& port = scene.port;
+    auto& state = port.state;
+    auto& service = *scene.service;
+    CHECK(!state.agentAvailable && notice->isHidden());
+    state.workspaces[0].rootIdentity.clear();
+    port.publish();
+    CHECK(check->isHidden());
+    state.workspaces[0].rootIdentity = "verified";
+    port.publish();
+    check->click();
+    CHECK(notice->isVisible() && notice->text().contains("workspace") && notice->text().contains("隐藏") &&
+          notice->text().contains("忽略") && notice->text().contains(".git") && notice->text().contains("不会发送给模型"));
+    editor->setPlainText("普通问答");
+    service.generation = "files:2";
+    send();
+    CHECK(!check->isChecked() && notice->isHidden() && editor->toPlainText() == "普通问答" &&
+          service.sent.isEmpty() && port.submissions.isEmpty());
+    check->click();
+    send();
+    send();
+    CHECK(service.sent.size() == 1 && service.sent.last().text == "普通问答" && !service.sent.last().agent &&
+          service.grant.workspaceId == "ws" && service.grant.rootIdentity == "verified" &&
+          service.grant.generation == "files:2" && service.refs.isEmpty() && !check->isEnabled());
+    scene.fail();
+    CHECK(check->isEnabled() && check->isChecked() && editor->toPlainText() == "普通问答");
+    send();
+    service.accepted.resolve();
+    wait();
+    CHECK(service.sent.size() == 2 && !check->isChecked() && notice->isHidden() && editor->toPlainText().isEmpty());
+    editor->setPlainText("第二轮");
+    send();
+    CHECK(port.submissions.size() == 1 && service.sent.size() == 2);
+    port.acceptance.resolve();
+    wait();
+    state.agentAvailable = true;
+    state.presets = {{"plan", "计划"}};
+    port.publish();
+    scene.button("LoomAiMode")->click();
+    CHECK(check->isVisible() && scene.button("LoomAiMode")->isChecked());
+    check->click();
+    editor->setPlainText("普通 Agent");
+    service.accepted = pr::Promise<void>();
+    send();
+    CHECK(service.sent.size() == 3 && service.sent.last().agent && service.sent.last().presetId.isEmpty());
+    state.turns = {{"r", "普通 Agent", {}, {}, true}};
+    port.publish();
+    service.accepted.resolve();
+    wait();
+    CHECK(!check->isEnabled() && !check->isChecked());
+    scene.button("LoomAiStop")->click();
+    wait();
+    CHECK(port.cancelRun == "r");
+    state.turns.clear();
+    port.publish();
+    check->click();
+    editor->setPlainText("/plan");
+    send();
+    CHECK(check->isHidden() && !check->isChecked() && service.sent.size() == 3);
+    scene.button("LoomAiMode")->click();
+    CHECK(check->isVisible());
+    check->click();
+    state.sessions.first().archived = true;
+    port.publish();
+    CHECK(!check->isChecked() && check->isHidden());
+}
+
+void workspaceReviewConsent()
+{
+    BrowserStub browser;
+    pr::CancellationSource lifetime;
+    FileReviewScene scene;
+    auto& service = *scene.service;
+    auto& state = scene.state;
+    auto* check = scene.check;
+    auto* editor = scene.editor();
+    const auto send = [&] { scene.button("LoomAiSend")->click(); wait(); };
+    check->click();
+    state.workspaces[0].rootIdentity = "different";
+    scene.port.publish();
+    CHECK(!check->isChecked());
+    state.workspaces[0].rootIdentity = "verified";
+    state.historyApproval = "review-history";
+    scene.port.publish();
+    check->click();
+    editor->setPlainText("请解释");
+    send();
+    CHECK(child<QDialog>(*scene.view, "LoomAiHistoryConsent")->isVisible());
+    service.generation = "files:2";
+    scene.button("LoomAiApprove")->click();
+    wait();
+    CHECK(!check->isChecked() && service.sent.isEmpty() && scene.port.submissions.isEmpty());
+    state.historyApproval.clear();
+    scene.port.publish();
+    check->click();
+    send();
+    scene.view->hide();
+    CHECK(service.cancellation.isCancellationRequested() && !check->isChecked());
+    scene.fail();
+    scene.view->show();
+    check->click();
+    send();
+    state.selectedId = "B";
+    scene.port.publish();
+    CHECK(service.cancellation.isCancellationRequested() && !check->isChecked() && editor->toPlainText().isEmpty());
+    scene.fail();
+    state.selectedId = "A";
+    scene.port.publish();
+    CHECK(editor->toPlainText() == "请解释");
+    auto refs = std::make_shared<ReferenceService>();
+    auto provider = scene.services.stage<DirectoryReferenceSessionPort>({directoryReferenceSessionKey}, refs).value();
+    auto files = scene.services.stage<WorkspaceFilesPort>({workspaceFilesKey}, std::make_shared<DirectoryStub>()).value();
+    CHECK(provider.publish().hasValue() && files.publish().hasValue());
+    scene.view->bindDirectoryReferences(scene.services.find<DirectoryReferenceSessionPort>({directoryReferenceSessionKey}).value());
+    scene.view->files()->mount(browser, lifetime.token(), scene.services.find<WorkspaceFilesPort>({workspaceFilesKey}).value());
+    scene.view->activateWindow();
+    editor->setFocus();
+    editor->moveCursor(QTextCursor::End);
+    wait();
+    editor->insertPlainText(" @do");
+    wait();
+    QTest::keyClick(editor, Qt::Key_Return);
+    wait();
+    CHECK(editor->toPlainText().trimmed() == "请解释 @docs/");
+    scene.button("LoomAiFiles")->click();
+    wait();
+    browser.callbacks.attachmentSelected(browser.scope.revision, "file.md", QByteArray(64, 'a'));
+    check->click();
+    send();
+    auto* message = child<QLabel>(*scene.view, "LoomAiConfirmMessage");
+    CHECK(message->text().contains("file.md") && message->text().contains(".git") && service.sent.size() == 2);
+    scene.button("LoomAiReject")->click();
+    wait();
+    CHECK(service.sent.size() == 2 && check->isChecked());
+    send();
+    scene.button("LoomAiApprove")->click();
+    wait();
+    CHECK(service.sent.size() == 3 && service.sent.last().file &&
+          service.sent.last().file->approvedEndpoint == scene.models->route.endpoint &&
+          service.refs.size() == 1 && service.refs.first().relativeDirectory == "docs" &&
+          refs->sent.isEmpty() && scene.port.submissions.isEmpty());
+    scene.button("LoomAiStop")->click();
+    CHECK(service.cancellation.isCancellationRequested() && !check->isChecked() && scene.port.cancelRun.isEmpty());
+    scene.fail();
+    check->click();
+    send();
+    scene.button("LoomAiApprove")->click();
+    wait();
+    CHECK(service.sent.size() == 4 && !service.cancellation.isCancellationRequested());
+    scene.view->bindWorkspaceReviews({});
+    CHECK(service.cancellation.isCancellationRequested() && check->isHidden() && !check->isChecked());
+    scene.fail();
+    CHECK(editor->toPlainText().trimmed() == "请解释 @docs/" && scene.button("LoomAiRemoveAttachment")->isVisible());
+    scene.view->files()->detach();
+    scene.view->bindDirectoryReferences({});
+    (void)provider.retire();
+    (void)files.retire();
+    (void)provider.release();
+    (void)files.release();
+}
+
+void workspaceReviewHistory()
+{
+    FileReviewScene scene;
+    auto& service = *scene.service;
+    auto& state = scene.state;
+    const QString data = R"({"state":"complete","startedAtUtcMs":1700000000000,"endedAtUtcMs":1700000060000,
+        "files":[{"path":"docs/old.txt","kind":"modified","added":1,"removed":1,"truncated":false},
+                 {"path":".notes","kind":"added","added":2,"removed":0,"truncated":true},
+                 {"path":"gone.txt","kind":"removed","added":0,"removed":1,"truncated":false}]})";
+    service.rows = {{"history", "A", "r", data, true}, {"history", "B", "r", "foreign", true},
+                    {"history", "A", "other", data, true}};
+    service.report.changes = {
+        {"docs/old.txt", WorkspaceReviewKind::Modified, 1, 1, {{"before", 1, 0}, {"<after>", 0, 1}, {"context", 2, 2}}},
+        {".notes", WorkspaceReviewKind::Added, 2, 0, {{"note", 0, 1}}, true},
+        {"gone.txt", WorkspaceReviewKind::Removed, 0, 1, {{"gone", 1, 0}}}};
+    state.turns = {{"r", "问题", "答案"}};
+    scene.port.publish();
+    scene.editor()->setPlainText("不应改动的草稿");
+    auto* summary = child<QLabel>(*scene.view, "LoomAiWorkspaceReviewSummary");
+    CHECK(summary->textFormat() == Qt::PlainText && !summary->text().contains("before") &&
+          summary->text().contains("新增 1") && summary->text().contains("修改 1") &&
+          summary->text().contains("删除 1") && summary->text().contains("docs/old.txt"));
+    const auto dialog = [&] { return scene.view->findChild<QDialog*>("LoomAiWorkspaceReview"); };
+    const auto status = [&] { return child<QLabel>(*dialog(), "LoomAiWorkspaceReviewStatus")->text(); };
+    const auto list = [&] { return child<QListWidget>(*dialog(), "LoomAiWorkspaceReviewFiles"); };
+    const auto diff = [&] { return child<QPlainTextEdit>(*dialog(), "LoomAiWorkspaceReviewDiff"); };
+    const auto open = [&] {
+        const auto buttons = scene.view->findChildren<QPushButton*>("LoomAiOpenWorkspaceReview");
+        CHECK(buttons.size() == 1 && buttons.first()->property("runId") == "r");
+        buttons.first()->click();
+        wait();
+        CHECK(dialog() && dialog()->isVisible());
+    };
+    const auto close = [&] {
+        scene.button("LoomAiCloseWorkspaceReview")->click();
+        wait();
+        CHECK(!dialog());
+    };
+    const auto resolve = [&] {
+        service.loaded.resolve();
+        wait();
+        service.loaded = pr::Promise<void>();
+    };
+    open();
+    CHECK(diff()->isHidden() && service.previews.size() == 1 && service.previews.first().metadata == data &&
+          service.previews.first().sessionId == "A" && service.previews.first().historyId == "history");
+    resolve();
+    CHECK(status().contains("本地采集时间") &&
+          status().contains(QDateTime::fromMSecsSinceEpoch(1700000000000LL).toString("yyyy-MM-dd HH:mm:ss")) &&
+          status().contains(QDateTime::fromMSecsSinceEpoch(1700000060000LL).toString("yyyy-MM-dd HH:mm:ss")));
+    CHECK(list()->count() == 3 && list()->item(0)->data(Qt::UserRole) == "docs/old.txt" &&
+          list()->item(0)->data(Qt::UserRole + 1) == "modified" && list()->item(0)->data(Qt::UserRole + 2) == 1 &&
+          list()->item(0)->data(Qt::UserRole + 3) == 1);
+    CHECK(diff()->isReadOnly() && diff()->toPlainText() == "1\t\t- before\n\t1\t+ <after>\n2\t2\t  context");
+    list()->setCurrentRow(1);
+    CHECK(diff()->toPlainText().contains("\t1\t+ note") && diff()->toPlainText().contains("截断"));
+    list()->setCurrentRow(2);
+    CHECK(diff()->toPlainText() == "1\t\t- gone");
+    close();
+    service.report.changes[0].relativeFile = "another-file";
+    open();
+    resolve();
+    CHECK(!diff()->toPlainText().contains("before") && list()->count() == 3);
+    close();
+    service.report.changes[0].relativeFile = "docs/old.txt";
+    service.generation.clear();
+    service.rows[0].previewAvailable = false;
+    state.sessions.first().archived = true;
+    scene.port.publish();
+    open();
+    CHECK(service.previews.size() == 2 && list()->count() == 3 && status().contains("已释放") &&
+          diff()->isReadOnly() && diff()->toPlainText() == "此文件的差异正文已释放。");
+    close();
+    CHECK(scene.editor()->toPlainText() == "不应改动的草稿" && scene.check->isHidden());
+    service.rows[0].metadata = R"({"state":"partial","files":[]})";
+    scene.port.publish();
+    open();
+    CHECK(status().contains("部分比较") && diff()->isHidden() && list()->isHidden());
+    close();
+    service.rows[0].metadata = R"({"state":"unavailable","files":[]})";
+    scene.port.publish();
+    open();
+    CHECK(status().contains("无法判断") && !status().contains("未发现"));
+    close();
+    service.rows[0].metadata = QString(data).replace(".notes", "../bad.txt");
+    scene.port.publish();
+    CHECK(!scene.view->findChild<QPushButton*>("LoomAiOpenWorkspaceReview"));
+    service.rows[0].metadata = data;
+    service.rows[0].previewAvailable = true;
+    scene.port.publish();
+    open();
+    state.selectedId = "B";
+    scene.port.publish();
+    resolve();
+    CHECK(!dialog() && !scene.view->findChild<QPushButton*>("LoomAiOpenWorkspaceReview"));
+    state.selectedId = "A";
+    scene.port.publish();
+    open();
+    scene.view->bindWorkspaceReviews({});
+    resolve();
+    CHECK(!dialog() && !scene.view->findChild<QPushButton*>("LoomAiOpenWorkspaceReview"));
 }
 
 void searchSkillCompletion()
@@ -3390,6 +3727,7 @@ int main(int argc, char** argv)
         run("search_skill", {searchSkill, searchSkillCompletion});
         run("directory_references", {directoryReferences});
         run("material_preview", {materialPreview});
+        run("workspace_review", {workspaceReview, workspaceReviewConsent, workspaceReviewHistory});
         CHECK(ran);
         return 0;
     } catch (const std::exception& e) {

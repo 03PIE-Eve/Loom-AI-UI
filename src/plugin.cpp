@@ -116,6 +116,8 @@ public:
         if (!references.hasValue()) return pr::failedTask(references.error());
         const auto previews = bindings->previews->observe(context, materialPreviewSessionKey);
         if (!previews.hasValue()) return pr::failedTask(previews.error());
+        const auto fileReviews = bindings->fileReviews->observe(context, workspaceReviewSessionKey);
+        if (!fileReviews.hasValue()) return pr::failedTask(fileReviews.error());
         pr::Runtime browser([files = bindings->files](pr::Context child) {
             const auto browser = child.consume<WorkspaceBrowserPort>({workspaceBrowserKey});
             if (!browser.hasValue()) return pr::failedTask(browser.error());

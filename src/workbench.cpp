@@ -165,6 +165,8 @@ Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Sche
 
 Workbench::~Workbench()
 {
+    revokeFileReview();
+    closeFileReview();
     invalidateDirectories();
     closeMaterialPreview();
     invalidateAutoCompaction();
@@ -201,6 +203,7 @@ void Workbench::buildComposer()
     installDirectoryTracking();
     installCompletions(stack);
     stack->addWidget(editor_);
+    buildFileReview(stack);
     connect(editor_, &QPlainTextEdit::textChanged, this, [this] { updateActions(); });
     auto* line = new QHBoxLayout;
     line->setSpacing(5);
@@ -317,6 +320,8 @@ void Workbench::showEvent(QShowEvent* event)
 
 void Workbench::hideEvent(QHideEvent* event)
 {
+    revokeFileReview();
+    closeFileReview();
     invalidateDirectories();
     closeMaterialPreview();
     invalidateAutoCompaction();
@@ -498,6 +503,8 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
     selected_ = snapshot.selectedId;
     workspace_ = snapshot.selectedWorkspaceId;
     if (scopeChanged) {
+        revokeFileReview();
+        closeFileReview();
         invalidateDirectories();
         closeMaterialPreview();
         invalidateAutoCompaction();
@@ -524,6 +531,8 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
     for (const auto& row : snapshot.sessions)
         if (row.id == selected_) { archived_ = row.archived; break; }
     if (archived_ != wasArchived) {
+        revokeFileReview();
+        closeFileReview();
         invalidateDirectories();
         closeMaterialPreview();
     }
@@ -562,6 +571,7 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
     }
     sidebar_->render(snapshot);
     transcript_->display(selected_, snapshot.turns, archived_);
+    updateFileReviewCards();
     updateMaterials();
     updateResources();
     updateReadArtifacts();
@@ -584,15 +594,17 @@ void Workbench::showError(const QString& reason)
 void Workbench::updateActions()
 {
     const bool running = !activeRun_.isEmpty();
-    const bool verifying = !running && pendingDirectory_.has_value();
+    const bool verifying = !running && pendingScope_.has_value();
+    refreshFileReview();
     send_->setVisible(!running && !verifying);
     const auto presetLabelText = presetLabel();
     const bool validMode = !agent_ || (agentAvailable_ && (preset_.isEmpty() || !presetLabelText.isEmpty()));
     send_->setEnabled(subscription_ && !submitting_ && !archived_ && validMode && !questions_->ownsComposer() &&
                       (!search_ || canSearch()) && !editor_->toPlainText().trimmed().isEmpty());
     stop_->setVisible(running || verifying);
-    stop_->setEnabled(verifying ? !pendingDirectory_->token().isCancellationRequested() : !stopping_ && running);
-    stop_->setToolTip(verifying ? tr("取消目录校验并保留草稿") : tr("停止生成"));
+    stop_->setEnabled(verifying ? !pendingScope_->token().isCancellationRequested() : !stopping_ && running);
+    stop_->setToolTip(!verifying ? tr("停止生成") :
+                      reviewChoice_ ? tr("取消本轮校验并保留草稿") : tr("取消目录校验并保留草稿"));
     stop_->setAccessibleName(stop_->toolTip());
     model_->setEnabled(!submitting_);
     mode_->setVisible(agentAvailable_ || agent_);
@@ -659,6 +671,7 @@ void Workbench::send()
 {
     if (!send_->isEnabled() || !activeRun_.isEmpty() || approval_) return;
     if (runExactCommand(editor_->toPlainText().trimmed())) return;
+    if (!validateFileReview()) return;
     if (!validateDirectories()) return;
     if (preset_ == "material-workflow" && !file_ && !document_) {
         showError(tr("请先添加一个 UTF-8 文档或工作区文件。"));
@@ -680,6 +693,7 @@ void Workbench::send()
 
 void Workbench::submit(ports::SubmitIntent intent, QString generation)
 {
+    if (!validateFileReview()) return;
     if (!validateDirectories()) return;
     if (readDraft_ && !readDraftValid()) { invalidateReadArtifact(); return; }
     const bool skill = ports::isWorkspaceSearchSkillPreset(intent.presetId);
@@ -688,14 +702,18 @@ void Workbench::submit(ports::SubmitIntent intent, QString generation)
         return;
     }
     const auto directories = submittedDirectories();
-    if (!directories.isEmpty()) pendingDirectory_.emplace();
+    const auto review = reviewChoice_;
+    if (review || !directories.isEmpty()) pendingScope_.emplace();
     const auto origin = draftKey();
     submitting_ = true;
     showError({});
     updateActions();
     const bool read = readDraft_.has_value();
-    const auto task = pendingDirectory_ ?
-        directoryReferences_->invoke([intent, directories, token = pendingDirectory_->token()](ports::DirectoryReferenceSessionPort& port) {
+    const auto task = review ?
+        workspaceReviews_->invoke([intent, grant = *review, directories, token = pendingScope_->token()](ports::WorkspaceReviewSessionPort& port) {
+            return port.submitWithReview(intent, grant, directories, token);
+        }) : pendingScope_ ?
+        directoryReferences_->invoke([intent, directories, token = pendingScope_->token()](ports::DirectoryReferenceSessionPort& port) {
             return port.submitWithDirectories(intent, directories, token);
         }) : skill ?
         searchSkills_->invoke([intent, generation](ports::WorkspaceSearchSkillSessionPort& port) {
@@ -704,16 +722,17 @@ void Workbench::submit(ports::SubmitIntent intent, QString generation)
         readArtifacts_->invoke([intent, selection = readDraft_->selection](ports::ReadArtifactSessionPort& port) {
             return port.submitReadExcerpt(intent, selection);
         }) : sessions_.invoke([intent](ports::SessionPort& port) { return port.submit(intent); });
-    task.thenOn(scheduler_, [view = QPointer<Workbench>(this), origin, read, skill](const pr::Result<void>& result) {
+    task.thenOn(scheduler_, [view = QPointer<Workbench>(this), origin, read, skill, reviewed = review.has_value()](const pr::Result<void>& result) {
             if (!view) return;
-            const bool directory = view->pendingDirectory_.has_value();
-            view->pendingDirectory_.reset();
+            const bool scoped = view->pendingScope_.has_value();
+            view->pendingScope_.reset();
             view->submitting_ = false;
             if (read && view->draftKey() == origin && view->readDraft_) view->clearAttachment();
             if (!result.hasValue()) {
-                if (!directory || view->draftKey() == origin) view->showError(QString::fromStdString(result.error().message));
+                if (!scoped || view->draftKey() == origin) view->showError(QString::fromStdString(result.error().message));
             }
             else {
+                if (reviewed) view->revokeFileReview();
                 if (skill && ports::isWorkspaceSearchSkillPreset(view->preset_)) view->setAgent(true);
                 view->drafts_.remove(origin);
                 if (view->draftKey() == origin) {
@@ -727,8 +746,9 @@ void Workbench::submit(ports::SubmitIntent intent, QString generation)
 
 void Workbench::stop()
 {
-    if (activeRun_.isEmpty() && pendingDirectory_) {
-        pendingDirectory_->requestCancel();
+    if (activeRun_.isEmpty() && pendingScope_) {
+        pendingScope_->requestCancel();
+        revokeFileReview();
         updateActions();
         return;
     }
