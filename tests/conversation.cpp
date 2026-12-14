@@ -378,6 +378,109 @@ void settings()
     CHECK(!scene.sessions->observer);
 }
 
+void modelDiscovery()
+{
+    struct CatalogStub final : ModelCatalogPort {
+        std::optional<QByteArray> key;
+        QString endpoint;
+        quint64 revision = 0;
+        pr::Promise<QStringList> response;
+        pr::CancellationToken token;
+        int calls = 0;
+        bool supports(const QString& url) const override { return url.startsWith("http://127.0.0.1:"); }
+        pr::Task<QStringList> discover(QString url, quint64 version, std::optional<QByteArray> input,
+                                       pr::CancellationToken cancel) override
+        {
+            ++calls;
+            endpoint = url;
+            revision = version;
+            key = std::move(input);
+            token = cancel;
+            response = pr::Promise<QStringList>();
+            return response.task();
+        }
+    };
+    Scene scene;
+    auto catalog = std::make_shared<CatalogStub>();
+    auto provider = scene.services.stage<ModelCatalogPort>({modelCatalogKey}, catalog).value();
+    CHECK(provider.publish().hasValue());
+    auto bind = [&] { scene.view->bindModelCatalog(scene.services.find<ModelCatalogPort>({modelCatalogKey}).value()); };
+    bind();
+    scene.button("LoomAiModel")->click();
+    wait();
+    auto* dialog = child<QDialog>(*scene.view, "LoomAiModelSettings");
+    auto* credential = child<QLineEdit>(*dialog, "LoomAiCredential");
+    auto* endpoint = child<QLineEdit>(*dialog, "LoomAiEndpoint");
+    auto* clear = child<QCheckBox>(*dialog, "LoomAiClearCredential");
+    auto* model = child<QLineEdit>(*dialog, "LoomAiModelId");
+    auto* choices = child<QComboBox>(*dialog, "LoomAiModelChoices");
+    auto* image = child<QCheckBox>(*dialog, "LoomAiEnableImageInput");
+    auto* refresh = scene.button("LoomAiDiscover");
+    auto* save = scene.button("LoomAiSaveModel");
+    CHECK(catalog->calls == 0);
+    refresh->click();
+    wait();
+    CHECK(catalog->calls == 1 && !catalog->key && catalog->revision == 1);
+    CHECK(!save->isEnabled());
+    credential->setText("synthetic-key");
+    CHECK(catalog->token.isCancellationRequested());
+    catalog->response.resolve(QStringList{"old"});
+    wait();
+    CHECK(!choices->count() && save->isEnabled());
+    model->clear();
+    refresh->click();
+    wait();
+    CHECK(catalog->key && *catalog->key == "synthetic-key");
+    catalog->response.resolve(QStringList{"a", "b"});
+    wait();
+    CHECK(model->text().isEmpty() && choices->count() == 2 && choices->currentIndex() == -1);
+    model->setText("manual");
+    model->setCursorPosition(3);
+    image->setChecked(true);
+    clear->setChecked(true);
+    CHECK(credential->text().isEmpty() && !credential->isEnabled() && !choices->count());
+    refresh->click();
+    wait();
+    CHECK(catalog->key && catalog->key->isEmpty());
+    catalog->response.resolve(QStringList{"replacement"});
+    wait();
+    CHECK(model->text() == "manual" && model->cursorPosition() == 3 && image->isChecked());
+    refresh->click();
+    wait();
+    catalog->response.reject(pr::makeError(pr::ErrorCode::ConfigIo, "offline"));
+    wait();
+    CHECK(choices->count() == 1 && choices->itemText(0) == "replacement");
+    scene.view->bindModelCatalog({});
+    CHECK(!refresh->isEnabled() && choices->count() == 0);
+    clear->setChecked(false);
+    credential->setText("changed");
+    CHECK(!refresh->isEnabled());
+    bind();
+    endpoint->setText("https://example.invalid/v1/chat/completions");
+    CHECK(!refresh->isEnabled() && credential->text().isEmpty());
+    endpoint->setText("http://127.0.0.1:8010/v1/chat/completions");
+    refresh->click();
+    wait();
+    CHECK(catalog->key && catalog->key->isEmpty() && catalog->endpoint == endpoint->text());
+    scene.view->bindModelCatalog({});
+    CHECK(catalog->token.isCancellationRequested() && !refresh->isEnabled());
+    catalog->response.resolve(QStringList{"retired"});
+    wait();
+    CHECK(choices->count() == 0 && !refresh->isEnabled());
+    bind();
+    credential->setText("one-shot");
+    refresh->click();
+    wait();
+    dialog->reject();
+    CHECK(catalog->token.isCancellationRequested() && credential->text().isEmpty());
+    catalog->response.resolve(QStringList{"closed"});
+    wait();
+    CHECK(scene.models->current().revision == 1 && catalog->calls == 6);
+    scene.view->bindModelCatalog({});
+    (void)provider.retire();
+    (void)provider.release();
+}
+
 void catalog()
 {
     Scene scene;
@@ -2237,7 +2340,7 @@ int main(int argc, char** argv)
             ran = true;
             for (auto test : cases) test();
         };
-        run("start_conversation", {admission, navigation, settings});
+        run("start_conversation", {admission, navigation, settings, modelDiscovery});
         run("session_history", {catalog, summaries, persistence, detailViews, automaticTitles});
         run("materials", {browser, imageInput, documents});
         run("history_consent", {historyConsent});

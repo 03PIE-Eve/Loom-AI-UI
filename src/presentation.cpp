@@ -255,6 +255,12 @@ QString sheet(bool dark)
         QListWidget#LoomAiSessions::item:selected { background:%2; color:%3; }
         QListWidget#LoomAiSessions::item:hover { background:%4; }
         QListWidget#LoomAiSessions::item:disabled { color:%6; }
+        QDialog#LoomAiHistorySearchDialog QLineEdit, QListWidget#LoomAiHistoryHits {
+            padding:5px; background:%4; color:%3; border:1px solid %2; border-radius:6px;
+        }
+        QCheckBox#LoomAiIndexedHistorySearch { color:%3; }
+        QListWidget#LoomAiHistoryHits::item { padding:6px; border-radius:5px; }
+        QListWidget#LoomAiHistoryHits::item:selected { background:%5; color:white; }
         QScrollArea#LoomAiTranscript, QWidget#LoomAiLog { border:0; background:transparent; }
         QWidget#LoomAiStartConversation QScrollBar:vertical { background:transparent; width:7px; margin:0; }
         QWidget#LoomAiStartConversation QScrollBar::handle:vertical { background:%6; border-radius:3px; min-height:24px; }
