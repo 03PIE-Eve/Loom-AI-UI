@@ -1988,6 +1988,185 @@ void readArtifacts()
     (void)provider.release();
 }
 
+struct PlanReviewStub final : PlanReviewSessionPort {
+    PlanReviewSnapshot state;
+    QVector<PlanReviewDecision> decisions;
+    pr::Promise<void> pending;
+    PlanReviewSnapshot planReview() const override { return state; }
+    pr::Task<void> decidePlan(PlanReviewScope scope, PlanReviewDecision decision) override
+    {
+        CHECK(state.draft && scope.historyId == "history" && scope.conversationId == "A");
+        CHECK(scope.workspaceId == "ws" && scope.runId == "review");
+        CHECK(matchesPlanReviewDecision(*state.draft, decision));
+        decisions.append(decision);
+        return pending.task();
+    }
+};
+
+void planReview()
+{
+    Scene scene;
+    auto& port = *scene.sessions;
+    auto service = std::make_shared<PlanReviewStub>();
+    auto& review = service->state;
+    using State = PlanReviewState;
+    using Choice = PlanReviewChoice;
+    auto provider = scene.services.stage<PlanReviewSessionPort>({planReviewSessionKey}, service).value();
+    CHECK(provider.publish().hasValue());
+    auto attach = [&] { scene.view->bindPlanReviews(scene.services.find<PlanReviewSessionPort>({planReviewSessionKey}).value()); };
+    auto visible = [&](const char* id) { return scene.view->findChild<QWidget*>(id) != nullptr; };
+    auto status = [&] { return child<QLabel>(*scene.view, "LoomAiPlanReviewStatus")->text(); };
+    auto send = [&](const QString& value) {
+        scene.editor()->setPlainText(value);
+        scene.button("LoomAiSend")->click();
+        wait();
+    };
+    port.state.selectedId = "A";
+    port.state.selectedWorkspaceId = "ws";
+    port.state.sessions = {{"A", "测试计划", "ws"}};
+    port.state.agentAvailable = true;
+    port.state.presets = {{"plan-review", "制定计划并审核"}};
+    port.state.historyApproval = QByteArray(64, 'a');
+    port.publish();
+    send("/plan-review");
+    CHECK(port.submissions.isEmpty() && !scene.button("LoomAiMode")->isChecked());
+    review.available = true;
+    attach();
+    send("/plan-review");
+    CHECK(scene.button("LoomAiMode")->isChecked());
+    send("请先生成计划供审核");
+    CHECK(visible("LoomAiHistoryConsent") && port.submissions.isEmpty());
+    scene.view->bindPlanReviews({});
+    wait();
+    CHECK(!visible("LoomAiHistoryConsent") && port.submissions.isEmpty());
+    attach();
+    send("请先生成计划供审核");
+    scene.button("LoomAiApprove")->click();
+    wait();
+    CHECK(port.submissions.size() == 1);
+    auto input = port.submissions.first();
+    CHECK(input.presetId == "plan-review" && input.agent && !input.currentOnly && input.historyApproval == port.state.historyApproval);
+    port.acceptance.resolve();
+    wait();
+
+    SessionTurn turn{"review", input.text, {}};
+    turn.agent = true;
+    turn.presetId = "plan-review";
+    port.state.turns = {turn};
+    review.draft = PlanReviewDraft{{"history", "A", "ws", "review"}, {{{"<b>核对需求</b>"}, {"分配任务"}}}};
+    review.digest = planReviewDigest(*review.draft);
+    review.state = State::Pending;
+    review.mayDecide = true;
+    port.publish();
+    wait();
+    CHECK(status() == "等待审核" && !visible("LoomAiPlanStep"));
+    auto* steps = child<QPlainTextEdit>(*scene.view, "LoomAiPlanReviewSteps");
+    CHECK(steps->isReadOnly() && steps->toPlainText() == "1. <b>核对需求</b>\n2. 分配任务");
+    CHECK(!scene.button("LoomAiCopy")->isVisible());
+    auto* stale = scene.button("LoomAiApprovePlanReview");
+    QTest::mousePress(stale, Qt::LeftButton);
+    review.draft->plan.steps[0].text = "更新后的计划";
+    review.digest = planReviewDigest(*review.draft);
+    port.publish();
+    QTest::mouseRelease(stale, Qt::LeftButton);
+    wait();
+    CHECK(service->decisions.isEmpty());
+    // The provider can change between the last published snapshot and a click.
+    review.digest = "tampered";
+    scene.button("LoomAiRejectPlanReview")->click();
+    wait();
+    CHECK(service->decisions.isEmpty() && !visible("LoomAiPlanReview"));
+    review.draft->scope.workspaceId = "other";
+    review.digest = planReviewDigest(*review.draft);
+    port.publish();
+    CHECK(!visible("LoomAiPlanReview"));
+    review.draft->scope.workspaceId = "ws";
+    review.digest = planReviewDigest(*review.draft);
+    port.state.sessions.first().archived = true;
+    port.publish();
+    CHECK(!scene.button("LoomAiApprovePlanReview")->isEnabled());
+    port.state.sessions.first().archived = false;
+    review.available = false;
+    port.publish();
+    CHECK(!scene.button("LoomAiRejectPlanReview")->isEnabled());
+    review.available = true;
+    port.publish();
+    scene.button("LoomAiApprovePlanReview")->click();
+    scene.button("LoomAiRejectPlanReview")->click();
+    wait();
+    CHECK(service->decisions.size() == 1 && service->decisions.last().choice == Choice::Approve);
+    review.state = State::Decided;
+    review.choice = Choice::Approve;
+    review.busy = true;
+    port.publish();
+    scene.button("LoomAiCancelPlanReview")->click();
+    wait();
+    CHECK(port.cancelRun == "review");
+    scene.view->bindPlanReviews({});
+    review.busy = false;
+    service->pending.resolve();
+    service->pending = pr::Promise<void>();
+    attach();
+    wait();
+    CHECK(status().contains("已记录批准") && !visible("LoomAiRejectPlanReview") && !visible("LoomAiApprovePlanReview"));
+    CHECK(service->decisions.size() == 1);
+    scene.button("LoomAiContinuePlanReview")->click();
+    wait();
+    CHECK(service->decisions.size() == 2 && service->decisions.last().choice == Choice::Approve);
+    review.state = State::Approved;
+    review.mayDecide = false;
+    port.state.turns.first().answer = "- [ ] 更新后的计划\n- [ ] 分配任务";
+    port.state.turns.first().events = {{"s1", "plan_step", "更新后的计划"}, {"s2", "plan_step", "分配任务"}};
+    port.publish();
+    service->pending.resolve();
+    wait();
+    CHECK(status() == "计划已批准" && !visible("LoomAiPlanReviewSteps") && !visible("LoomAiContinuePlanReview"));
+    CHECK(!child<QTextBrowser>(*scene.view, "LoomAiReply")->isVisible());
+    CHECK(scene.button("LoomAiCopy")->isVisible() && scene.button("LoomAiReport")->isVisible());
+    child<QCheckBox>(*scene.view, "LoomAiPlanStep")->click();
+    wait();
+    CHECK(port.stepId == "s1" && port.stepChecked);
+    port.state.sessions.first().archived = true;
+    port.publish();
+    CHECK(!child<QCheckBox>(*scene.view, "LoomAiPlanStep")->isEnabled());
+    port.state.sessions.first().archived = false;
+    port.state.turns = {turn};
+    review.choice = Choice::Unspecified;
+    review.state = State::Pending;
+    review.mayDecide = true;
+    service->pending = pr::Promise<void>();
+    port.publish();
+    scene.button("LoomAiRejectPlanReview")->click();
+    wait();
+    CHECK(service->decisions.size() == 3 && service->decisions.last().choice == Choice::Reject);
+    review.choice = Choice::Reject;
+    review.state = State::Decided;
+    service->pending.reject(pr::makeError(pr::ErrorCode::ConfigConflict, "verification interrupted"));
+    port.publish();
+    wait();
+    CHECK(status().contains("已记录拒绝") && !visible("LoomAiApprovePlanReview"));
+    CHECK(scene.button("LoomAiContinuePlanReview")->text().contains("拒绝"));
+    service->pending = pr::Promise<void>();
+    scene.button("LoomAiContinuePlanReview")->click();
+    wait();
+    CHECK(service->decisions.size() == 4 && service->decisions.last().choice == Choice::Reject);
+    review.state = State::Rejected;
+    review.mayDecide = false;
+    port.publish();
+    service->pending.resolve();
+    wait();
+    CHECK(status() == "计划已拒绝" && !visible("LoomAiPlanStep") && !visible("LoomAiContinuePlanReview"));
+    review.state = State::Expired;
+    port.publish();
+    CHECK(status() == "审核已失效" && !visible("LoomAiApprovePlanReview"));
+    port.state.selectedId = "B";
+    port.publish();
+    CHECK(!visible("LoomAiPlanReview") && port.submissions.size() == 1);
+    scene.view->bindPlanReviews({});
+    (void)provider.retire();
+    (void)provider.release();
+}
+
 void preview()
 {
     const auto font = QFontDatabase::addApplicationFont("C:/Windows/Fonts/msyh.ttc");
@@ -2067,6 +2246,7 @@ int main(int argc, char** argv)
         run("reminders", {reminders});
         run("schedules", {schedules});
         run("read_artifacts", {readArtifacts});
+        run("plan_review", {planReview});
         CHECK(ran);
         return 0;
     } catch (const std::exception& e) {

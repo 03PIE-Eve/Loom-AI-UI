@@ -13,12 +13,13 @@ public:
     using ToolDecision = std::function<void(QString, QString, bool, bool)>;
     Transcript(QWidget* owner, std::function<void(QString, QString)> branch, ToolDecision decide,
                std::function<void(QString)> showResults, Decision step, std::function<void(QString, QString)> openResource);
-    void display(const QString& id, const QVector<loom_ai::ports::SessionTurn>& turns);
+    void display(const QString& id, const QVector<loom_ai::ports::SessionTurn>& turns, bool archived);
     void findNext(const QString& query);
     void navigate(const QString& query);
     void retryDecision(const QString& runId, const QString& actionId);
     void updateResources(const QHash<QString, QString>& types);
     void updateReadArtifacts(const QHash<QString, QString>& pending, const QStringList& artifacts);
+    QVBoxLayout* planArea(const QString& run) const;
 private:
     class Turn;
     void restore(int position);

@@ -2,6 +2,7 @@
 
 #include <loom_ai/compaction.hpp>
 #include <loom_ai/goal_session.hpp>
+#include <loom_ai/plan_review_session.hpp>
 #include <loom_ai/read_artifact_session.hpp>
 #include <loom_ai/reminder_session.hpp>
 #include <loom_ai/schedule_session.hpp>
@@ -36,6 +37,7 @@ using Titles = std::optional<pr::ServiceRef<ports::TitleSessionPort>>;
 using Reminders = std::optional<pr::ServiceRef<ports::ReminderSessionPort>>;
 using Schedules = std::optional<pr::ServiceRef<ports::ScheduleSessionPort>>;
 using ReadArtifacts = std::optional<pr::ServiceRef<ports::ReadArtifactSessionPort>>;
+using PlanReviews = std::optional<pr::ServiceRef<ports::PlanReviewSessionPort>>;
 using Scheduler = std::shared_ptr<pr::IScheduler>;
 
 class Sidebar;
@@ -44,6 +46,7 @@ class SummaryDialog;
 class Files;
 class ComposerMenu;
 class UserQuestionCard;
+class PlanReviewCard;
 
 class Workbench final : public QWidget {
 public:
@@ -58,6 +61,7 @@ public:
     void bindReminders(Reminders source);
     void bindSchedules(Schedules source);
     void bindReadArtifacts(ReadArtifacts source);
+    void bindPlanReviews(PlanReviews source);
 
 protected:
     void resizeEvent(QResizeEvent*) override;
@@ -97,6 +101,9 @@ private:
     void updateQuestions();
     void answerQuestion(const QString& run, const QByteArray& digest, std::optional<ports::UserQuestionSubmission> answer);
     void checkStep(QString run, QString step, bool checked);
+    ports::PlanReviewSnapshot currentPlanReview() const;
+    void updatePlanReview();
+    void reviewPlan(const QByteArray& digest, ports::PlanReviewState state, ports::PlanReviewChoice choice);
     void clearAttachment();
     void updateAttachment();
     void approveScope(ports::SubmitIntent intent);
@@ -181,6 +188,11 @@ private:
     QString readPreviewRun_;
     bool readPreviewArchived_ = false;
     std::optional<ReadDraft> readDraft_;
+    PlanReviews reviews_;
+    QPointer<PlanReviewCard> reviewCard_;
+    bool reviewAvailable_ = false, reviewStopping_ = false;
+    quint64 reviewGeneration_ = 0;
+    QByteArray reviewPending_;
     ports::SummarySnapshot summaryState_;
     QVector<ports::SessionTurn> turns_;
     QPointer<SummaryDialog> summary_;
