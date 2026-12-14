@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LoomAiUi VERSION 0.5.0 LANGUAGES CXX)
+project(LoomAiUi VERSION 0.6.0 LANGUAGES CXX)
 if(MSVC AND PLUGIN_RUNTIME_MSVC_SHOWINCLUDES_PREFIX)
     set(CMAKE_CL_SHOWINCLUDES_PREFIX "${PLUGIN_RUNTIME_MSVC_SHOWINCLUDES_PREFIX}")
 endif()
@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(PluginRuntime 0.4.0 EXACT CONFIG REQUIRED COMPONENTS QtUiPluginSdk)
-find_package(LoomAiContracts 2.4.0 CONFIG REQUIRED)
+find_package(LoomAiContracts 2.5.0 CONFIG REQUIRED)
 find_package(Qt5 5.15.2 EXACT CONFIG REQUIRED COMPONENTS Widgets)
 add_compile_options("$<$<CXX_COMPILER_ID:MSVC>:/utf-8>" "$<$<CXX_COMPILER_ID:MSVC>:/permissive->")
 
@@ -18,7 +18,7 @@ add_library(loom_conversation STATIC
     src/search.cpp src/workspace_search_view.cpp src/composer_menu.cpp src/commands.cpp
     src/plan_checklist.cpp src/user_question_card.cpp src/questions.cpp src/documents.cpp
     src/catalog_order.cpp src/catalog_settings.cpp src/conversation_diagnostics_dialog.cpp
-    src/history_search.cpp
+    src/history_search.cpp src/retry.cpp
     src/details.cpp src/workflows.cpp src/goals.cpp src/title_settings.cpp
     src/reminders.cpp src/reminder_dialog.cpp src/reminder_schedule_editor.cpp
     src/scheduled_workflow_dialog.cpp src/schedules.cpp src/read_artifacts.cpp)
@@ -41,7 +41,7 @@ if(BUILD_TESTING)
     set_tests_properties(ui.history_search PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 25)
     add_executable(loom_ai_ui_tests tests/conversation.cpp)
     target_link_libraries(loom_ai_ui_tests PRIVATE loom_conversation Qt5::Test)
-    foreach(group IN ITEMS start_conversation session_history materials history_consent agent workflows reminders schedules read_artifacts plan_review)
+    foreach(group IN ITEMS start_conversation session_history materials history_consent agent workflows reminders schedules read_artifacts plan_review retry)
         add_test(NAME ui.${group} COMMAND loom_ai_ui_tests ${group})
         set_tests_properties(ui.${group} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 25)
     endforeach()

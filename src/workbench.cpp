@@ -164,6 +164,7 @@ Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Sche
 
 Workbench::~Workbench()
 {
+    resetRetry();
     goalSubscription_.reset();
     summarySubscription_.reset();
     detailsSubscription_.reset();
@@ -300,6 +301,12 @@ void Workbench::showEvent(QShowEvent* event)
     if (!entered_) { entered_ = true; revealComposer(composer_); }
 }
 
+void Workbench::hideEvent(QHideEvent* event)
+{
+    if (retryApproval_ && approval_) approval_->reject();
+    QWidget::hideEvent(event);
+}
+
 void Workbench::changeEvent(QEvent* event)
 {
     QWidget::changeEvent(event);
@@ -372,6 +379,7 @@ void Workbench::refreshModel()
     if (image_ && !route_.imageInputEnabled) clearAttachment();
     if (readDraft_ && !readDraftValid()) invalidateReadArtifact();
     if (questions_->currentQuestion()) updateQuestions();
+    updateRetries();
     model_->setAccessibleName(tr("模型设置 %1").arg(route_.model));
     model_->setToolTip(route_.model.isEmpty() ? tr("配置模型") : tr("模型设置 · %1").arg(route_.model));
     layoutContent();
@@ -457,6 +465,7 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
     selected_ = snapshot.selectedId;
     workspace_ = snapshot.selectedWorkspaceId;
     if (scopeChanged) {
+        resetRetry();
         ++detailGeneration_;
         historyImageRun_.clear();
         if (detailDialog_) detailDialog_->reject();
@@ -507,6 +516,7 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
     updateResources();
     updateReadArtifacts();
     updatePlanReview();
+    updateRetries();
     if (!snapshot.error.isEmpty() || previous != selected_) showError(snapshot.error);
     updateActions();
     if (modeChange) {

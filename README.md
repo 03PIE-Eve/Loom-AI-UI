@@ -6,6 +6,8 @@
 
 ## 会话和报告
 
+失败、取消或中断的轮次在 Session 允许时显示「重试」按钮。请核对原问题、材料快照、模型和端点后再确认。重试保留当前草稿及附件，仅使用原任务的提问和材料快照，不附带会话历史。重试原图片需保持该模型的图片输入已开启。
+
 在侧栏设置中切换平铺、按工作区和按工作区树三种视图。手动排序支持同组内拖动、上移和下移。启用会话详情服务后，视图、折叠和手动顺序按历史库保存到应用数据目录中的 `loom-ai-ui.json`。选择彻底卸载 UI 时会删除此文件。Ctrl+F 打开本会话的消息目录，按呈现的内容查找提问和已完成的回答。完成的回答可预览报告，并导出 Markdown 或 PDF。
 
 在已选会话中，通过「＋」打开「会话统计与诊断」，查看已报告的模型用量、复制运行关联码、导出脱敏诊断 JSON。历史图片可在原轮次中预览，重新加入本轮后需再次确认发送。团队与委派报告可按角色查看和导出。
@@ -37,7 +39,7 @@
 
 ## 独立构建
 
-使用与 Workbench 契约 7 一致的 MSVC x64 工具链。设置 `PLUGIN_RUNTIME_WORKBENCH_SDK`、`PLUGIN_RUNTIME_QT5152_ROOT`、`LOOM_AI_CONTRACTS` 指向已安装的 SDK 0.4.0、Qt 5.15.2 和 LoomAiContracts 2.4.0 或兼容的更高版本。只需本仓源代码。
+使用与 Workbench 契约 7 一致的 MSVC x64 工具链。设置 `PLUGIN_RUNTIME_WORKBENCH_SDK`、`PLUGIN_RUNTIME_QT5152_ROOT`、`LOOM_AI_CONTRACTS` 指向已安装的 SDK 0.4.0、Qt 5.15.2 和 LoomAiContracts 2.5.0 或兼容的更高版本。只需本仓源代码。
 
 ```powershell
 cmake --preset msvc-release
