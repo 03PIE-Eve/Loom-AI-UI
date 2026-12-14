@@ -11,9 +11,27 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QVBoxLayout>
+#include <algorithm>
 
 namespace loom::chat {
 namespace {
+QString reportStatus(const QString& status)
+{
+    if (status == "completed") return QObject::tr("已完成");
+    if (status == "cancelled") return QObject::tr("已取消");
+    if (status == "failed") return QObject::tr("失败");
+    if (status == "interrupted") return QObject::tr("已中断");
+    if (status == "running") return QObject::tr("运行中");
+    if (status == "pending") return QObject::tr("等待中");
+    return status;
+}
+
+bool sameReport(const ports::SessionReport& a, const ports::SessionReport& b)
+{
+    return a.runId == b.runId && a.childId == b.childId && a.role == b.role && a.prompt == b.prompt &&
+           a.report == b.report && a.model == b.model && a.status == b.status && a.error == b.error;
+}
+
 QDialog* windowFor(Workbench* owner, const char* id, const QString& title)
 {
     auto* dialog = new QDialog(owner);
@@ -57,8 +75,13 @@ void Workbench::bindDetails(Details source)
                 view->detailState_.sessionId != state.sessionId;
             if (changed) {
                 ++view->detailGeneration_;
+                view->historyImageRun_.clear();
                 if (view->detailDialog_) view->detailDialog_->reject();
             }
+            if (!view->childRun_.isEmpty() && view->detailDialog_ &&
+                !std::equal(view->detailState_.reports.cbegin(), view->detailState_.reports.cend(),
+                            state.reports.cbegin(), state.reports.cend(), sameReport))
+                view->detailDialog_->reject();
             view->detailState_ = state;
             view->sidebar_->setCatalog(state.historyId, state.catalog);
             if (!view->imageSourceRun_.isEmpty() &&
@@ -209,7 +232,7 @@ void Workbench::openChildren(const QString& run)
     roles->setObjectName("LoomAiChildRoles");
     for (const auto& child : reports) {
         const auto label = child.role == "reviewer" ? tr("审核") : child.role == "summarizer" ? tr("总结") : tr("委派审核");
-        roles->addItem(label + " · " + child.status);
+        roles->addItem(label + " · " + reportStatus(child.status));
     }
     stack->addWidget(roles);
     auto* body = new LocalMarkdownBrowser(dialog);
@@ -224,7 +247,7 @@ void Workbench::openChildren(const QString& run)
         const auto& record = reports.at(roles->currentIndex());
         info->setText(tr("%1\n%2").arg(record.model, record.prompt));
         if (!record.report.isEmpty()) body->showMarkdown(record.report);
-        else body->setPlainText(record.error.isEmpty() ? record.status : record.error);
+        else body->setPlainText(record.error.isEmpty() ? reportStatus(record.status) : record.error);
         save->setEnabled(!record.report.trimmed().isEmpty());
     };
     connect(roles, qOverload<int>(&QComboBox::currentIndexChanged), dialog, display);

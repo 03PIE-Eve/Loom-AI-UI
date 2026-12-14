@@ -206,6 +206,9 @@ void Workbench::buildComposer()
         if (canOpenGoal()) {
             menu->addAction(tr("会话目标…"), this, &Workbench::openGoal)->setObjectName("LoomAiOpenGoal");
         }
+        if (canOpenReminders()) {
+            menu->addAction(tr("会话提醒…"), this, &Workbench::openReminders)->setObjectName("LoomAiReminders");
+        }
         if (canLaunchWorkflow()) {
             menu->addAction(tr("运行工作流…"), this, &Workbench::launchWorkflow)->setObjectName("LoomAiStartWorkflow");
         }
@@ -441,6 +444,7 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
         if (workflowDialog_) workflowDialog_->reject();
         if (workflowEditor_) workflowEditor_->reject();
         if (goalEditor_) goalEditor_->reject();
+        if (reminderDialog_) reminderDialog_->reject();
         clearAttachment();
     }
     if (key != draftKey()) {
@@ -451,6 +455,7 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
     }
     for (const auto& row : snapshot.sessions)
         if (row.id == selected_) { archived_ = row.archived; break; }
+    if (archived_ && reminderDialog_) reminderDialog_->reject();
     activeRun_.clear();
     for (const auto& turn : snapshot.turns)
         if (turn.running) activeRun_ = turn.runId;

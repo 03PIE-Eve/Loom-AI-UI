@@ -138,8 +138,6 @@ void Workbench::openGoal()
     const auto directory = target.relativeDirectory.isEmpty() ? tr("工作区根目录") : target.relativeDirectory;
     search->setText(tr("允许申请检索 %1，每次操作仍需审批").arg(QString(directory).replace("&", "&&")));
     layout->addWidget(search);
-    connect(search, &QCheckBox::toggled, model, &QCheckBox::setDisabled);
-    connect(model, &QCheckBox::toggled, search, &QCheckBox::setDisabled);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
     auto* save = buttons->addButton(tr("保存并开始"), QDialogButtonBox::ActionRole);

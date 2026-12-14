@@ -13,7 +13,7 @@
 namespace loom::chat {
 namespace {
 const QSet<QString> builtins{"new", "sessions", "find", "model", "agent", "direct", "search", "files", "image", "attach",
-                             "compact", "workflow", "goal"};
+                             "compact", "workflow", "goal", "reminder"};
 
 QString commandName(const QString& id)
 {
@@ -35,6 +35,7 @@ void Workbench::installCompletions(QVBoxLayout* stack)
             if (!turns_.isEmpty()) options.append({"find", tr("/find　目录与查找")});
             if (canLaunchWorkflow()) options.append({"workflow", tr("/workflow　运行工作流…")});
             if (canOpenGoal()) options.append({"goal", tr("/goal　会话目标…")});
+            if (canOpenReminders()) options.append({"reminder", tr("/reminder　会话提醒…")});
             if ((summaryState_.available || !summaryState_.activeText.isEmpty()) &&
                 !selected_.isEmpty() && activeRun_.isEmpty()) options.append({"compact", tr("/compact　会话摘要…")});
             if (agent_) options.append({"direct", tr("/direct　直接问答")});
@@ -97,6 +98,11 @@ bool Workbench::runExactCommand(const QString& input)
         else showError(tr("当前无法设置会话目标。"));
         return true;
     }
+    if (name == "reminder") {
+        if (canOpenReminders()) { editor_->clear(); openReminders(); }
+        else showError(tr("请在已保存的会话中使用提醒。"));
+        return true;
+    }
     if (builtins.contains(name)) {
         editor_->clear();
         runCommand(name);
@@ -129,6 +135,7 @@ void Workbench::runCommand(const QString& action)
     else if (action == "model") openSettings();
     else if (action == "workflow" && canLaunchWorkflow()) launchWorkflow();
     else if (action == "goal" && canOpenGoal()) openGoal();
+    else if (action == "reminder" && canOpenReminders()) openReminders();
     else if (action == "attach" && acceptsAttachment()) chooseDocument();
     else if (action.startsWith("excerpt:") && acceptsAttachment()) chooseExcerpt(action.mid(8));
     else if (action.startsWith("preset:")) choosePreset(action.mid(7));

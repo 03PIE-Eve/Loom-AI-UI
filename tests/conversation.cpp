@@ -9,6 +9,7 @@
 #include <QComboBox>
 #include <QCheckBox>
 #include <QDialog>
+#include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFontDatabase>
 #include <QLabel>
@@ -1342,17 +1343,16 @@ void goals()
     auto* search = child<QCheckBox>(*scene.view, "LoomAiGoalWorkspaceSearch");
     CHECK(search->isVisible() && control->isVisible() && !control->isChecked() && !search->isChecked());
     control->click();
-    CHECK(!search->isEnabled());
-    control->click();
+    CHECK(search->isEnabled());
     search->click();
-    CHECK(!control->isEnabled());
+    CHECK(control->isEnabled() && control->isChecked());
     scene.button("LoomAiGoalStart")->click();
     wait();
     CHECK(port.submissions.isEmpty() && service->commands.size() == 1);
     auto command = service->commands.first();
     CHECK(command.action == GoalAction::SaveAndRun && command.sessionId.isEmpty() && command.workspaceId == "ws");
     CHECK(command.roundLimit == 3 && command.objective == "阶段报告" && command.route.model == scene.models->route.model);
-    CHECK(command.search && command.search->rootIdentity == "verified" && !command.modelControl);
+    CHECK(command.search && command.search->rootIdentity == "verified" && command.modelControl);
     CHECK(command.workspaceSearchGeneration == "scope:1");
 
     port.state.selectedId = state.sessionId = "A";
@@ -1405,6 +1405,149 @@ void goals()
     wait();
     CHECK(port.submissions.isEmpty() && service->commands.size() == 4);
     scene.view->files()->detach();
+    (void)provider.retire();
+    (void)provider.release();
+}
+
+struct ReminderStub final : ReminderSessionPort {
+    ReminderSnapshot state;
+    QVector<ReminderCommand> changes;
+    int suggestions = 0;
+    pr::CancellationToken cancellation;
+    pr::Promise<void> pending;
+    bool delayed = false;
+    ReminderSnapshot reminders() const override { return state; }
+    pr::Task<void> changeReminder(ReminderCommand cmd) override
+    {
+        CHECK(cmd.historyId == state.historyId && cmd.sessionId == state.sessionId);
+        changes.append(cmd);
+        return pr::completedTask();
+    }
+    pr::Task<void> suggestReminder(ReminderSnapshot approved, QString input, std::optional<qint64> exact,
+                                   ModelRoute route, pr::CancellationToken cancel, std::shared_ptr<ReminderSuggestion> out) override
+    {
+        CHECK(approved.rows.size() == state.rows.size() && approved.sessionId == state.sessionId);
+        CHECK(input == "改为每天" && exact.has_value() && route.model == "qwen35-4b");
+        cancellation = cancel;
+        ++suggestions;
+        out->proposal = {ReminderProposalKind::Update, "R1", {}, {"新标题", "新内容",
+            ReminderTiming{0, 0, ReminderCalendarRule{ReminderCalendarKind::Daily, "Asia/Shanghai", 10, 30}}}};
+        out->expected = state.rows.first();
+        return delayed ? pending.task() : pr::completedTask();
+    }
+};
+
+void reminders()
+{
+    Scene scene;
+    auto service = std::make_shared<ReminderStub>();
+    auto provider = scene.services.stage<ReminderSessionPort>({reminderSessionKey}, service).value();
+    CHECK(provider.publish().hasValue());
+    auto& port = *scene.sessions;
+    auto& state = service->state;
+    port.state.selectedId = state.sessionId = "A";
+    port.publish();
+    state.historyId = "H";
+    state.available = state.proposalAvailable = true;
+    const auto due = QDateTime::currentMSecsSinceEpoch() + 300000;
+    state.rows = {{{{"H", "id", "A", "活动提醒", "旧内容", due, 0}, due}, {}},
+                  {{{"H", "old", "A", "已停用", "隐藏", due, 0}, 0, 0, 0, true}, {}}};
+    state.inbox = {{"id", "旧标题", "提醒文本", due - 300000}};
+    scene.view->bindReminders(scene.services.find<ReminderSessionPort>({reminderSessionKey}).value());
+    scene.editor()->setPlainText("/reminder");
+    scene.button("LoomAiSend")->click();
+    wait();
+    auto* dlg = child<QDialog>(*scene.view, "LoomAiReminderDialog");
+    auto* title = child<QLineEdit>(*dlg, "LoomAiReminderTitle");
+    auto* body = child<QPlainTextEdit>(*dlg, "LoomAiReminderPrompt");
+    auto fill = [&] { title->setText("事项"); body->setPlainText("核对报告"); };
+    fill();
+    auto* create = scene.button("LoomAiCreateReminder");
+    auto& changes = service->changes;
+    create->click();
+    wait();
+    CHECK(changes.size() == 1 && changes[0].action == ReminderAction::Create);
+    CHECK(changes[0].edit.timing && changes[0].edit.timing->firstAtUtcMs > 0 && !changes[0].edit.timing->calendar);
+    CHECK(title->text().isEmpty() && body->toPlainText().isEmpty());
+    fill();
+    auto* kind = child<QComboBox>(*dlg, "LoomAiReminderKind");
+    kind->setCurrentIndex(kind->findData("weekly"));
+    child<QCheckBox>(*dlg, "LoomAiReminderDay3")->setChecked(true);
+    create->click();
+    wait();
+    CHECK(changes.size() == 2 && changes.last().edit.timing->calendar);
+    CHECK(changes.last().edit.timing->calendar->kind == ReminderCalendarKind::Weekly);
+    CHECK(changes.last().edit.timing->calendar->weekdays & 4);
+    child<QListWidget>(*dlg, "LoomAiReminderSchedules")->setCurrentRow(0);
+    scene.button("LoomAiEditReminder")->click();
+    wait();
+    child<QLineEdit>(*dlg, "LoomAiReminderEditTitle")->setText("已改");
+    scene.button("LoomAiSaveReminderEdit")->click();
+    wait();
+    CHECK(changes.size() == 3 && changes.last().action == ReminderAction::Edit);
+    CHECK(changes.last().expected && changes.last().expected->entry.definition.id == "id");
+    CHECK(changes.last().edit.title == "已改" && !changes.last().edit.timing);
+    scene.button("LoomAiCancelReminder")->click();
+    wait();
+    scene.button("LoomAiReject")->click();
+    wait();
+    CHECK(changes.size() == 3);
+    scene.button("LoomAiCancelReminder")->click();
+    wait();
+    scene.button("LoomAiApprove")->click();
+    wait();
+    CHECK(changes.size() == 4 && changes.last().action == ReminderAction::Cancel);
+    auto suggest = [&] {
+        scene.button("LoomAiManageReminderByText")->click();
+        wait();
+        auto* refs = child<QPlainTextEdit>(*dlg, "LoomAiReminderProposalReferences");
+        CHECK(refs->toPlainText() == "R1 · 活动提醒");
+        CHECK(child<QLabel>(*dlg, "LoomAiReminderProposalScope")->text().contains(scene.models->route.endpoint));
+        child<QPlainTextEdit>(*dlg, "LoomAiReminderProposalInput")->setPlainText("改为每天");
+        child<QCheckBox>(*dlg, "LoomAiReminderProposalUseExactTime")->setChecked(true);
+        scene.button("LoomAiSendReminderProposal")->click();
+        wait();
+    };
+    suggest();
+    CHECK(service->suggestions == 1 && changes.size() == 4);
+    CHECK(child<QPlainTextEdit>(*dlg, "LoomAiReminderProposalDetails")->toPlainText().contains("Asia/Shanghai"));
+    child<QDialog>(*dlg, "LoomAiReminderProposalReview")->reject();
+    wait();
+    CHECK(changes.size() == 4);
+    service->delayed = true;
+    suggest();
+    state.proposalAvailable = false;
+    QTest::qWait(1120);
+    state.proposalAvailable = true;
+    service->delayed = false;
+    service->pending.resolve();
+    wait();
+    service->pending = pr::Promise<void>();
+    scene.button("LoomAiConfirmReminderProposal")->click();
+    wait();
+    CHECK(changes.size() == 5 && changes.last().action == ReminderAction::Edit && changes.last().id == "id");
+    CHECK(changes.last().edit.title == "新标题");
+    suggest();
+    ++scene.models->route.revision;
+    scene.button("LoomAiConfirmReminderProposal")->click();
+    wait();
+    CHECK(changes.size() == 5);
+    scene.editor()->setPlainText("原草稿");
+    scene.button("LoomAiUseReminder")->click();
+    wait();
+    CHECK(scene.editor()->toPlainText() == "原草稿\n提醒文本" && port.submissions.isEmpty());
+    scene.editor()->setPlainText("/reminder");
+    scene.button("LoomAiSend")->click();
+    wait();
+    dlg = child<QDialog>(*scene.view, "LoomAiReminderDialog");
+    service->delayed = true;
+    suggest();
+    scene.view->bindReminders({});
+    wait();
+    CHECK(service->cancellation.isCancellationRequested() && !scene.view->findChild<QDialog*>("LoomAiReminderDialog"));
+    service->pending.resolve();
+    wait();
+    CHECK(changes.size() == 5 && port.submissions.isEmpty());
     (void)provider.retire();
     (void)provider.release();
 }
@@ -1489,6 +1632,7 @@ int main(int argc, char** argv)
         workflows();
         automaticTitles();
         goals();
+        reminders();
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "UI test failed: " << e.what() << '\n';

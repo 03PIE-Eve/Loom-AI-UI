@@ -54,11 +54,13 @@ struct Connections {
     using Workflows = Connection<ports::WorkflowSessionPort>;
     using Goals = Connection<ports::GoalSessionPort>;
     using Titles = Connection<ports::TitleSessionPort>;
+    using Reminders = Connection<ports::ReminderSessionPort>;
     std::shared_ptr<FilesConnection> files = std::make_shared<FilesConnection>();
     std::shared_ptr<Details> details = std::make_shared<Details>(&Workbench::bindDetails);
     std::shared_ptr<Workflows> workflows = std::make_shared<Workflows>(&Workbench::bindWorkflows);
     std::shared_ptr<Goals> goals = std::make_shared<Goals>(&Workbench::bindGoals);
     std::shared_ptr<Titles> titles = std::make_shared<Titles>(&Workbench::bindTitles);
+    std::shared_ptr<Reminders> reminders = std::make_shared<Reminders>(&Workbench::bindReminders);
     void bind(Workbench* view)
     {
         files->bind(view->files());
@@ -66,6 +68,7 @@ struct Connections {
         workflows->bind(view);
         goals->bind(view);
         titles->bind(view);
+        reminders->bind(view);
     }
 };
 } // namespace loom::chat
