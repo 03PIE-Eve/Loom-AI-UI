@@ -79,7 +79,7 @@ bool sameRows(const QVector<T>& a, const QVector<T>& b, F equal)
 }
 } // namespace
 
-Sidebar::Sidebar(QWidget* parent, std::function<void(ports::SessionCommand)> dispatch, std::function<void()> settings)
+Sidebar::Sidebar(QWidget* parent, std::function<void(ports::SessionCommand)> dispatch, std::function<void(QMenu*)> settings)
     : QFrame(parent), dispatch_(std::move(dispatch)), settings_(std::move(settings))
 {
     setObjectName("LoomAiSidebar");
@@ -446,7 +446,7 @@ void Sidebar::manage()
     }
     menu->addSeparator();
     menu->addAction(tr("切换任务历史…"), this, &Sidebar::chooseDirectory);
-    menu->addAction(tr("模型设置…"), this, settings_);
+    settings_(menu);
     menu->popup(menu_->mapToGlobal(menu_->rect().bottomLeft()));
 }
 

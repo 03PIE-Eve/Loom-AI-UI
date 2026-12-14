@@ -18,7 +18,7 @@ add_library(loom_conversation STATIC
     src/search.cpp src/workspace_search_view.cpp src/composer_menu.cpp src/commands.cpp
     src/plan_checklist.cpp src/user_question_card.cpp src/questions.cpp src/documents.cpp
     src/catalog_order.cpp src/catalog_settings.cpp src/conversation_diagnostics_dialog.cpp
-    src/details.cpp src/workflows.cpp)
+    src/details.cpp src/workflows.cpp src/goals.cpp src/title_settings.cpp)
 target_link_libraries(loom_conversation PUBLIC Qt5::Widgets PluginRuntime::Qt LoomAi::Contracts)
 target_include_directories(loom_conversation PUBLIC src)
 

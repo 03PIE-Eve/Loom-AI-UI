@@ -90,6 +90,10 @@ public:
         if (!details.hasValue()) return pr::failedTask(details.error());
         const auto workflows = bindings->workflows->observe(context, workflowSessionKey);
         if (!workflows.hasValue()) return pr::failedTask(workflows.error());
+        const auto goals = bindings->goals->observe(context, goalSessionKey);
+        if (!goals.hasValue()) return pr::failedTask(goals.error());
+        const auto titles = bindings->titles->observe(context, titleSessionKey);
+        if (!titles.hasValue()) return pr::failedTask(titles.error());
         pr::Runtime browser([files = bindings->files](pr::Context child) {
             const auto browser = child.consume<WorkspaceBrowserPort>({workspaceBrowserKey});
             if (!browser.hasValue()) return pr::failedTask(browser.error());

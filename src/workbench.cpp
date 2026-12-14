@@ -99,7 +99,7 @@ Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Sche
     };
     column->addWidget(questions_);
     sidebar_ = new Sidebar(this, [this](ports::SessionCommand input) { command(std::move(input)); },
-                           [this] { openSettings(); });
+                           [this](QMenu* menu) { addSessionSettings(menu); });
     sidebar_->hide();
     buildComposer();
     column->addWidget(composer_);
@@ -119,6 +119,13 @@ Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Sche
     scopeSearch_->setToolTip(tr("由 Agent 查找此工作区的所选目录"));
     scopeSearch_->hide();
     connect(scopeSearch_, &QPushButton::clicked, this, &Workbench::prepareSearch);
+    goalButton_ = new QPushButton(this);
+    goalButton_->setObjectName("LoomAiGoal");
+    goalButton_->setProperty("inlineAction", true);
+    goalButton_->setCursor(Qt::PointingHandCursor);
+    goalButton_->setFixedHeight(28);
+    goalButton_->hide();
+    connect(goalButton_, &QPushButton::clicked, this, &Workbench::openGoal);
     slide_ = new QVariantAnimation(this);
     slide_->setDuration(380);
     slide_->setEasingCurve(QEasingCurve::OutCubic);
@@ -157,6 +164,7 @@ Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Sche
 
 Workbench::~Workbench()
 {
+    goalSubscription_.reset();
     summarySubscription_.reset();
     detailsSubscription_.reset();
     workflowsSubscription_.reset();
@@ -195,6 +203,9 @@ void Workbench::buildComposer()
         menu->addAction(tr("新建会话"), sidebar_, &Sidebar::createSession);
         menu->addAction(tr("搜索会话"), this, [this] { setSidebar(true, false); sidebar_->focusSearch(); });
         addDetailActions(menu);
+        if (canOpenGoal()) {
+            menu->addAction(tr("会话目标…"), this, &Workbench::openGoal)->setObjectName("LoomAiOpenGoal");
+        }
         if (canLaunchWorkflow()) {
             menu->addAction(tr("运行工作流…"), this, &Workbench::launchWorkflow)->setObjectName("LoomAiStartWorkflow");
         }
@@ -309,6 +320,7 @@ void Workbench::layoutContent()
     sidebar_->setVisible(occupied > 0);
     toggle_->move(11 + qRound(progress_ * qMax(0, panel - 40)), 10);
     toggle_->raise();
+    updateGoalButton();
     const int left = 14 + occupied;
     const int available = qMax(1, width() - left - 14 - right);
     column_->setVisible(!right || width() >= 655);
@@ -424,9 +436,11 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
     workspace_ = snapshot.selectedWorkspaceId;
     if (scopeChanged) {
         ++detailGeneration_;
+        historyImageRun_.clear();
         if (detailDialog_) detailDialog_->reject();
         if (workflowDialog_) workflowDialog_->reject();
         if (workflowEditor_) workflowEditor_->reject();
+        if (goalEditor_) goalEditor_->reject();
         clearAttachment();
     }
     if (key != draftKey()) {
@@ -502,6 +516,7 @@ void Workbench::updateActions()
     attachment_->setEnabled(!submitting_);
     questions_->setEnabled(questionPending_.isEmpty() && !submitting_);
     scopeSearch_->setVisible(files_->open() && canSearch());
+    updateGoalButton();
     editor_->setReadOnly(submitting_ || archived_);
     completions_->setDirectoriesAvailable(canSearch() && files_->hasDirectories());
     editor_->setPlaceholderText(archived_ ? tr("恢复归档后可继续对话") : tr("想聊点什么？"));

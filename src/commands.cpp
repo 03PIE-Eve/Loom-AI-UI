@@ -12,7 +12,8 @@
 
 namespace loom::chat {
 namespace {
-const QSet<QString> builtins{"new", "sessions", "find", "model", "agent", "direct", "search", "files", "image", "attach", "compact"};
+const QSet<QString> builtins{"new", "sessions", "find", "model", "agent", "direct", "search", "files", "image", "attach",
+                             "compact", "workflow", "goal"};
 
 QString commandName(const QString& id)
 {
@@ -33,6 +34,7 @@ void Workbench::installCompletions(QVBoxLayout* stack)
                        {"model", tr("/model　模型设置…")}};
             if (!turns_.isEmpty()) options.append({"find", tr("/find　目录与查找")});
             if (canLaunchWorkflow()) options.append({"workflow", tr("/workflow　运行工作流…")});
+            if (canOpenGoal()) options.append({"goal", tr("/goal　会话目标…")});
             if ((summaryState_.available || !summaryState_.activeText.isEmpty()) &&
                 !selected_.isEmpty() && activeRun_.isEmpty()) options.append({"compact", tr("/compact　会话摘要…")});
             if (agent_) options.append({"direct", tr("/direct　直接问答")});
@@ -90,6 +92,11 @@ bool Workbench::runExactCommand(const QString& input)
         else showError(tr("当前无法运行工作流。"));
         return true;
     }
+    if (name == "goal") {
+        if (canOpenGoal()) { editor_->clear(); openGoal(); }
+        else showError(tr("当前无法设置会话目标。"));
+        return true;
+    }
     if (builtins.contains(name)) {
         editor_->clear();
         runCommand(name);
@@ -106,7 +113,8 @@ bool Workbench::runExactCommand(const QString& input)
         choosePreset(selected);
         return true;
     }
-    if (name == "plan" || name == "ask" || name == "skill-routing" || name == "analysis") {
+    if (name == "plan" || name == "ask" || name == "skill-routing" || name == "analysis" ||
+        name == "team-text" || name == "delegated-review") {
         showError(tr("当前未提供该 Agent 预设。"));
         return true;
     }
@@ -120,6 +128,7 @@ void Workbench::runCommand(const QString& action)
     else if (action == "sessions") { setSidebar(true, false); sidebar_->focusSearch(); }
     else if (action == "model") openSettings();
     else if (action == "workflow" && canLaunchWorkflow()) launchWorkflow();
+    else if (action == "goal" && canOpenGoal()) openGoal();
     else if (action == "attach" && acceptsAttachment()) chooseDocument();
     else if (action.startsWith("excerpt:") && acceptsAttachment()) chooseExcerpt(action.mid(8));
     else if (action.startsWith("preset:")) choosePreset(action.mid(7));

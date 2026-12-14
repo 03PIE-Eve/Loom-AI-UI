@@ -1,6 +1,8 @@
 #pragma once
 
 #include <loom_ai/compaction.hpp>
+#include <loom_ai/goal_session.hpp>
+#include <loom_ai/title_session.hpp>
 #include <loom_ai/workflow_session.hpp>
 #include "history_excerpt.hpp"
 #include <QHash>
@@ -26,6 +28,8 @@ using Sessions = pr::ServiceRef<ports::SessionPort>;
 using Summaries = pr::ServiceRef<ports::SessionSummaryPort>;
 using Details = std::optional<pr::ServiceRef<ports::SessionDetailsPort>>;
 using Workflows = std::optional<pr::ServiceRef<ports::WorkflowSessionPort>>;
+using Goals = std::optional<pr::ServiceRef<ports::GoalSessionPort>>;
+using Titles = std::optional<pr::ServiceRef<ports::TitleSessionPort>>;
 using Scheduler = std::shared_ptr<pr::IScheduler>;
 
 class Sidebar;
@@ -43,6 +47,8 @@ public:
     Files* files() const { return files_.get(); }
     void bindDetails(Details source);
     void bindWorkflows(Workflows source);
+    void bindGoals(Goals source);
+    void bindTitles(Titles source);
 
 protected:
     void resizeEvent(QResizeEvent*) override;
@@ -106,6 +112,12 @@ private:
     void updateWorkflow();
     void controlWorkflow(const ports::WorkflowRunIdentity&, bool resume);
     bool canLaunchWorkflow() const;
+    void addSessionSettings(QMenu*);
+    void setAutoTitle(bool enabled);
+    bool canOpenGoal() const;
+    void updateGoalButton();
+    void openGoal();
+    void sendGoal(ports::GoalCommand command);
 
     Sessions sessions_;
     Models models_;
@@ -123,6 +135,17 @@ private:
     QString workflowRun_;
     quint64 detailGeneration_ = 0, workflowGeneration_ = 0;
     bool workflowPending_ = false;
+    Titles titles_;
+    QPointer<QDialog> titleApproval_;
+    quint64 titleGeneration_ = 0;
+    bool titlePending_ = false;
+    Goals goals_;
+    std::unique_ptr<ports::SessionSubscription> goalSubscription_;
+    ports::GoalSessionSnapshot goalState_;
+    QPointer<QDialog> goalEditor_;
+    QPushButton* goalButton_ = nullptr;
+    quint64 goalGeneration_ = 0;
+    bool goalPending_ = false;
     ports::SummarySnapshot summaryState_;
     QVector<ports::SessionTurn> turns_;
     QPointer<SummaryDialog> summary_;

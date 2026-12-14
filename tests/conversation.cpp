@@ -17,6 +17,7 @@
 #include <QMenu>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QTest>
 #include <QTemporaryDir>
 #include <QTextBrowser>
@@ -1113,6 +1114,7 @@ void detailViews()
     wait();
     CHECK(child<QTextBrowser>(*scene.view, "LoomAiChildReportText")->toPlainText() == "审核");
     child<QComboBox>(*scene.view, "LoomAiChildRoles")->setCurrentIndex(1);
+    CHECK(child<QComboBox>(*scene.view, "LoomAiChildRoles")->currentText() == "总结 · 已完成");
     CHECK(child<QTextBrowser>(*scene.view, "LoomAiChildReportText")->toPlainText() == "团队总结");
     scene.button("LoomAiChildExport")->click();
     wait();
@@ -1246,6 +1248,167 @@ void workflows()
     (void)provider.release();
 }
 
+struct TitleStub final : TitleSessionPort {
+    bool enabled = false;
+    int calls = 0;
+    bool autoTitle() const override { return enabled; }
+    pr::Task<void> setAutoTitle(bool value) override
+    {
+        ++calls;
+        enabled = value;
+        return pr::completedTask();
+    }
+};
+
+void automaticTitles()
+{
+    Scene scene;
+    auto service = std::make_shared<TitleStub>();
+    auto provider = scene.services.stage<TitleSessionPort>({titleSessionKey}, service).value();
+    CHECK(provider.publish().hasValue());
+    scene.view->bindTitles(scene.services.find<TitleSessionPort>({titleSessionKey}).value());
+    auto toggle = [&] {
+        scene.button("LoomAiSessionMenu")->click();
+        wait();
+        auto* action = child<QAction>(*scene.view, "LoomAiAutoTitle");
+        CHECK(action->isChecked() == service->enabled);
+        action->trigger();
+        for (auto* menu : scene.view->findChildren<QMenu*>()) menu->close();
+        wait();
+    };
+    toggle();
+    CHECK(child<QLabel>(*scene.view, "LoomAiConfirmMessage")->text().contains("首个问题"));
+    scene.button("LoomAiReject")->click();
+    wait();
+    CHECK(!service->enabled && service->calls == 0);
+    toggle();
+    scene.button("LoomAiApprove")->click();
+    wait();
+    CHECK(service->enabled && service->calls == 1);
+    toggle();
+    CHECK(!service->enabled && service->calls == 2);
+    toggle();
+    scene.view->bindTitles({});
+    wait();
+    CHECK(!scene.view->findChild<QDialog*>("LoomAiTitleConsent"));
+    CHECK(service->calls == 2);
+    (void)provider.retire();
+    (void)provider.release();
+}
+
+struct GoalsStub final : GoalSessionPort {
+    GoalSessionSnapshot state;
+    QVector<GoalCommand> commands;
+    std::function<void(const GoalSessionSnapshot&)> observer;
+    std::unique_ptr<SessionSubscription> watch(std::function<void(const GoalSessionSnapshot&)> handler) override
+    {
+        observer = std::move(handler);
+        observer(state);
+        return std::make_unique<Watch>([this] { observer = {}; });
+    }
+    pr::Task<void> command(GoalCommand input) override
+    {
+        commands.append(std::move(input));
+        return pr::completedTask();
+    }
+};
+
+void goals()
+{
+    Scene scene;
+    auto service = std::make_shared<GoalsStub>();
+    auto provider = scene.services.stage<GoalSessionPort>({goalSessionKey}, service).value();
+    CHECK(provider.publish().hasValue());
+    auto& port = *scene.sessions;
+    auto browser = std::make_shared<BrowserStub>();
+    pr::CancellationSource lifetime;
+    scene.view->files()->mount(*browser, lifetime.token());
+    port.state.selectedWorkspaceId = "ws";
+    port.state.workspaces = {{"ws", "项目", "D:/workspace", "verified"}};
+    port.state.agentAvailable = port.state.searchAvailable = true;
+    port.publish();
+    auto& state = service->state;
+    state.workspaceId = "ws";
+    state.maySave = state.modelControl = true;
+    state.workspaceSearchGeneration = "scope:1";
+    scene.view->bindGoals(scene.services.find<GoalSessionPort>({goalSessionKey}).value());
+    scene.editor()->setPlainText("/goal");
+    scene.button("LoomAiSend")->click();
+    wait();
+    CHECK(!scene.button("LoomAiGoalStart")->isEnabled());
+    child<QPlainTextEdit>(*scene.view, "LoomAiGoalObjective")->setPlainText("阶段报告");
+    child<QSpinBox>(*scene.view, "LoomAiGoalBudget")->setValue(3);
+    auto* control = child<QCheckBox>(*scene.view, "LoomAiGoalModelControl");
+    auto* search = child<QCheckBox>(*scene.view, "LoomAiGoalWorkspaceSearch");
+    CHECK(search->isVisible() && control->isVisible() && !control->isChecked() && !search->isChecked());
+    control->click();
+    CHECK(!search->isEnabled());
+    control->click();
+    search->click();
+    CHECK(!control->isEnabled());
+    scene.button("LoomAiGoalStart")->click();
+    wait();
+    CHECK(port.submissions.isEmpty() && service->commands.size() == 1);
+    auto command = service->commands.first();
+    CHECK(command.action == GoalAction::SaveAndRun && command.sessionId.isEmpty() && command.workspaceId == "ws");
+    CHECK(command.roundLimit == 3 && command.objective == "阶段报告" && command.route.model == scene.models->route.model);
+    CHECK(command.search && command.search->rootIdentity == "verified" && !command.modelControl);
+    CHECK(command.workspaceSearchGeneration == "scope:1");
+
+    port.state.selectedId = state.sessionId = "A";
+    port.publish();
+    state.goalId = "goal";
+    state.objective = "阶段报告";
+    state.roundLimit = 3;
+    state.admittedRounds = 1;
+    state.revision = 42;
+    state.mayPause = true;
+    state.maySave = false;
+    service->observer(state);
+    auto* button = scene.button("LoomAiGoal");
+    CHECK(button->isVisible() && button->text().contains("1/3"));
+    button->click();
+    wait();
+    CHECK(child<QPlainTextEdit>(*scene.view, "LoomAiGoalObjective")->isReadOnly());
+    scene.button("LoomAiGoalPause")->click();
+    wait();
+    CHECK(service->commands.last().action == GoalAction::Pause && service->commands.last().revision == 42);
+    CHECK(!service->commands.last().search);
+    state.mayPause = false;
+    state.mayResume = state.maySave = state.mayClear = true;
+    service->observer(state);
+    button->click();
+    wait();
+    CHECK(!scene.button("LoomAiGoalStart")->isEnabled() && scene.button("LoomAiGoalResume")->isEnabled());
+    child<QSpinBox>(*scene.view, "LoomAiGoalBudget")->setValue(2);
+    CHECK(scene.button("LoomAiGoalStart")->isEnabled() && !scene.button("LoomAiGoalResume")->isEnabled());
+    ++state.revision;
+    service->observer(state);
+    wait();
+    CHECK(!scene.view->findChild<QDialog*>("LoomAiGoalDialog"));
+    button->click();
+    wait();
+    child<QCheckBox>(*scene.view, "LoomAiGoalModelControl")->click();
+    scene.button("LoomAiGoalResume")->click();
+    wait();
+    CHECK(service->commands.last().action == GoalAction::Resume && service->commands.last().modelControl);
+    CHECK(!service->commands.last().search && service->commands.last().revision == 43);
+    button->click();
+    wait();
+    scene.button("LoomAiGoalClear")->click();
+    wait();
+    CHECK(service->commands.last().action == GoalAction::Clear && service->commands.size() == 4);
+    scene.view->bindGoals({});
+    CHECK(!service->observer && !button->isVisible());
+    scene.editor()->setPlainText("/goal");
+    scene.button("LoomAiSend")->click();
+    wait();
+    CHECK(port.submissions.isEmpty() && service->commands.size() == 4);
+    scene.view->files()->detach();
+    (void)provider.retire();
+    (void)provider.release();
+}
+
 void preview()
 {
     const auto font = QFontDatabase::addApplicationFont("C:/Windows/Fonts/msyh.ttc");
@@ -1324,6 +1487,8 @@ int main(int argc, char** argv)
         persistence();
         detailViews();
         workflows();
+        automaticTitles();
+        goals();
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "UI test failed: " << e.what() << '\n';

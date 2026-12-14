@@ -14,7 +14,7 @@ class Sidebar final : public QFrame {
 public:
     using Action = ports::SessionAction;
     Sidebar(QWidget* parent, std::function<void(ports::SessionCommand)> dispatch,
-            std::function<void()> settings);
+            std::function<void(QMenu*)> settings);
     void render(const ports::SessionSnapshot& state);
     void focusSearch();
     void createSession();
@@ -34,7 +34,7 @@ private:
     void nameDialog(Action action, const QString& caption, const QString& id, const QString& current);
     void chooseDirectory();
     std::function<void(ports::SessionCommand)> dispatch_;
-    std::function<void()> settings_;
+    std::function<void(QMenu*)> settings_;
     QVector<ports::SessionRow> rows_;
     QVector<ports::SessionWorkspace> workspaces_;
     QString selected_, workspace_, history_;
