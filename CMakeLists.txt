@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LoomAiUi VERSION 0.1.0 LANGUAGES CXX)
+project(LoomAiUi VERSION 0.2.0 LANGUAGES CXX)
 if(MSVC AND PLUGIN_RUNTIME_MSVC_SHOWINCLUDES_PREFIX)
     set(CMAKE_CL_SHOWINCLUDES_PREFIX "${PLUGIN_RUNTIME_MSVC_SHOWINCLUDES_PREFIX}")
 endif()
@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(PluginRuntime 0.4.0 EXACT CONFIG REQUIRED COMPONENTS QtUiPluginSdk)
-find_package(LoomAiContracts 2.0 CONFIG REQUIRED)
+find_package(LoomAiContracts 2.1 CONFIG REQUIRED)
 find_package(Qt5 5.15.2 EXACT CONFIG REQUIRED COMPONENTS Widgets)
 add_compile_options("$<$<CXX_COMPILER_ID:MSVC>:/utf-8>" "$<$<CXX_COMPILER_ID:MSVC>:/permissive->")
 
@@ -28,17 +28,7 @@ target_include_directories(loom_conversation PUBLIC src)
 plugin_runtime_add_qt_ui_plugin(loom_ai_ui SOURCE src/plugin.cpp
     MODULE_ID org.loom.ai.ui PLUGIN_ID loom.ai.ui MODULE_VERSION ${PROJECT_VERSION} DATA_UNINSTALL)
 target_link_libraries(loom_ai_ui PRIVATE loom_conversation)
-include("${PluginRuntime_DIR}/WorkbenchHostReleaseContract.cmake")
-include("${PluginRuntime_DIR}/PluginRuntimeExtensionRelease.cmake")
-set(archive "${CMAKE_CURRENT_BINARY_DIR}/loom_ai_ui.pluginpkg")
-set(writer "${PluginRuntime_DIR}/WriteExtensionPackage.cmake")
-add_custom_command(OUTPUT "${archive}"
-    COMMAND "${CMAKE_COMMAND}" "-DLIBRARY=$<TARGET_FILE:loom_ai_ui>"
-        "-DPACKAGE_JSON=${CMAKE_CURRENT_SOURCE_DIR}/package.json" "-DREADME=${CMAKE_CURRENT_SOURCE_DIR}/README.md"
-        "-DWORKBENCH_VERSION=${WorkbenchHost_VERSION}" "-DWORKBENCH_CONTRACT=${WorkbenchHost_BUNDLE_CONTRACT}"
-        "-DOUTPUT=${archive}" -P "${writer}"
-    DEPENDS loom_ai_ui package.json README.md "${writer}" VERBATIM)
-plugin_runtime_add_extension_release(loom_ai_ui_package PACKAGE "${archive}")
+plugin_runtime_add_extension_package(loom_ai_ui RELEASE PACKAGE_JSON package.json README README.md)
 
 include(CTest)
 if(BUILD_TESTING)
