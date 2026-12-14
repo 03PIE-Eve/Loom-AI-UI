@@ -201,6 +201,15 @@ public:
         status = caption(this, {});
         status->setWordWrap(true);
         stack->addWidget(status);
+        retry = new QPushButton(tr("重试"), this);
+        retry->setObjectName("LoomAiRetryTurn");
+        retry->setProperty("runId", run);
+        retry->setProperty("inlineAction", true);
+        retry->setCursor(Qt::PointingHandCursor);
+        retry->setToolTip(tr("核对原任务的提问和资料后重试"));
+        retry->hide();
+        stack->addWidget(retry, 0, Qt::AlignLeft);
+        connect(retry, &QPushButton::clicked, this, [this, log] { log->resource_(run, "retry"); });
         connect(branch, &QPushButton::clicked, log, [log, id = log->session_, runId = run] {
             log->branch_(id, runId);
         });
@@ -297,7 +306,7 @@ public:
     bool complete = false;
     Text *prompt, *reply;
     QLabel *status, *material, *metadata, *events, *details, *author;
-    QPushButton *branch, *copy, *report, *activity, *search, *resource;
+    QPushButton *branch, *copy, *report, *activity, *search, *resource, *retry;
     QFrame* approval;
     QStringList references;
     QPointer<Report> preview;
@@ -333,6 +342,11 @@ Transcript::Transcript(QWidget* owner, std::function<void(QString, QString)> bra
     connect(verticalScrollBar(), &QScrollBar::rangeChanged, this, [this] {
         if (following_) restore(-1);
     });
+}
+
+void Transcript::updateRetries(const QSet<QString>& runs)
+{
+    for (auto* row : rows_) row->retry->setVisible(runs.contains(row->run));
 }
 
 void Transcript::updateResources(const QHash<QString, QString>& types)

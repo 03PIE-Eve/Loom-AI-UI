@@ -116,6 +116,7 @@ void Workbench::updateResources()
 
 void Workbench::openResource(const QString& run, const QString& type)
 {
+    if (type == "retry") { retryTurn(run); return; }
     if (type == "read-artifact") { openReadArtifact(run); return; }
     if (type == "workflow") { openWorkflow(run); return; }
     if (!details_ || selected_.isEmpty() || detailState_.sessionId != selected_) return;

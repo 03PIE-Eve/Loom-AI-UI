@@ -2270,6 +2270,225 @@ void planReview()
     (void)provider.release();
 }
 
+struct RetryStub final : RetrySessionPort {
+    QVector<RetryOffer> offers;
+    QVector<QByteArray> tokens;
+    QStringList requests;
+    ModelRoute route;
+    pr::Promise<void> acceptance;
+    QVector<RetryOffer> retries() const override { return offers; }
+    pr::Task<void> retry(QByteArray token, QString requestId, ModelRoute selected) override
+    {
+        tokens.push_back(token);
+        requests.push_back(requestId);
+        route = selected;
+        return acceptance.task();
+    }
+};
+
+void retry()
+{
+    Scene scene;
+    auto& sessions = *scene.sessions;
+    auto& state = sessions.state;
+    auto& route = scene.models->route;
+    auto retries = std::make_shared<RetryStub>();
+    auto provider = scene.services.stage<RetrySessionPort>({retrySessionKey}, retries).value();
+    CHECK(provider.publish().hasValue());
+    const auto attach = [&] {
+        scene.view->bindRetries(scene.services.find<RetrySessionPort>({retrySessionKey}).value());
+    };
+    const auto button = [&](const QString& run) -> QPushButton* {
+        for (auto* item : scene.view->findChildren<QPushButton*>("LoomAiRetryTurn"))
+            if (item->property("runId").toString() == run && item->isVisible()) return item;
+        return nullptr;
+    };
+    const auto consent = [&] { return scene.view->findChild<QDialog*>("LoomAiRetryConsent"); };
+    const auto open = [&](const QString& run) {
+        CHECK(button(run));
+        button(run)->click();
+        wait();
+        CHECK(consent() && consent()->isVisible() && scene.button("LoomAiReject")->isDefault());
+        CHECK(!scene.view->findChild<QDialog*>("LoomAiHistoryConsent"));
+        auto* body = child<QLabel>(*consent(), "LoomAiConfirmMessage");
+        CHECK(body->textFormat() == Qt::PlainText);
+        return body->text();
+    };
+    state.selectedId = "A";
+    state.sessions = {{"A", "Retry"}};
+    state.historyApproval = "existing-history-consent-required";
+    state.agentAvailable = true;
+    state.presets = {{"skill-routing", "自动技能"}};
+    SessionTurn failed{"failed", "<b>原问题</b>\n第二行", {}, "服务不可用"};
+    failed.model = route.model;
+    failed.endpoint = route.endpoint;
+    failed.materialName = "original.md";
+    SessionTurn cancelled{"cancelled", "取消的任务", {}, {}, false, true, true};
+    cancelled.model = route.model;
+    cancelled.endpoint = route.endpoint;
+    cancelled.presetId = "skill-routing";
+    SessionTurn image{"image", "说明图片", {}, "已中断", false, true};
+    image.model = route.model;
+    image.endpoint = route.endpoint;
+    image.materialName = "original.png";
+    auto completed = failed;
+    completed.runId = "completed";
+    completed.error.clear();
+    completed.answer = "完成";
+    state.turns = {failed, cancelled, image, completed};
+    retries->offers = {
+        {"A", "failed", route.model, route.endpoint, {}, false, false, {"original.md"}, {}, "source-a"},
+        {"A", "cancelled", route.model, route.endpoint, "skill-routing", true, false, {}, {"摘要", "分类"}, "source-b"},
+        {"A", "image", route.model, route.endpoint, {}, false, true, {"original.png"}, {}, "source-c"},
+        {"A", "completed", route.model, route.endpoint, {}, false, false, {}, {}, "invalid"}
+    };
+    sessions.publish();
+    CHECK(!button("failed"));
+    attach();
+    wait();
+    CHECK(button("failed"));
+    CHECK(button("cancelled"));
+    CHECK(!button("image") && !button("completed"));
+    state.agentAvailable = false;
+    sessions.publish();
+    CHECK(!button("cancelled") && button("failed"));
+    state.agentAvailable = true;
+    state.sessions[0].archived = true;
+    sessions.publish();
+    CHECK(!button("failed") && !button("cancelled"));
+    state.sessions[0].archived = false;
+    retries->offers[0].endpoint += "/different";
+    sessions.publish();
+    CHECK(!button("failed"));
+    retries->offers[0].endpoint = route.endpoint;
+    retries->offers[0].attachmentNames.clear();
+    sessions.publish();
+    CHECK(!button("failed"));
+    retries->offers[0].attachmentNames.append("original.md");
+    sessions.publish();
+
+    QTemporaryDir dir;
+    CHECK(dir.isValid());
+    QFile draft(dir.filePath("draft.md"));
+    CHECK(draft.open(QIODevice::WriteOnly) && draft.write("draft material") > 0);
+    draft.close();
+    scene.button("LoomAiMore")->click();
+    wait();
+    auto* menu = child<QMenu>(*scene.view, "LoomAiActions");
+    child<QAction>(*menu, "LoomAiAddDocument")->trigger();
+    menu->close();
+    wait();
+    auto* picker = child<QFileDialog>(*scene.view, "LoomAiDocumentPicker");
+    CHECK(QMetaObject::invokeMethod(picker, "fileSelected", Qt::DirectConnection, Q_ARG(QString, draft.fileName())));
+    picker->reject();
+    wait();
+    scene.editor()->setPlainText("未发送的新问题");
+    const auto preserved = [&] {
+        CHECK(scene.editor()->toPlainText() == "未发送的新问题" && sessions.submissions.isEmpty());
+        CHECK(scene.button("LoomAiRemoveAttachment")->isVisible() &&
+              scene.button("LoomAiRemoveAttachment")->accessibleName().contains("draft.md"));
+    };
+    const auto message = open("failed");
+    CHECK(message.contains(route.model) && message.contains(route.endpoint) && message.contains("original.md") &&
+          message.contains("不附加会话历史") && !message.contains("draft.md") && !message.contains("未发送的新问题"));
+    auto* prompt = child<QPlainTextEdit>(*consent(), "LoomAiRetryPrompt");
+    CHECK(prompt->isReadOnly() && prompt->toPlainText() == failed.prompt);
+    scene.button("LoomAiReject")->click();
+    wait();
+    CHECK(!consent() && retries->tokens.isEmpty());
+    preserved();
+    for (int n = 0; n < 31; ++n) retries->offers[1].skillChoices.append(QString(255, 'x') + QString::number(n));
+    const auto agent = open("cancelled");
+    CHECK(agent.contains("自动技能") && agent.contains("skill-routing"));
+    auto* skills = child<QPlainTextEdit>(*consent(), "LoomAiRetrySkills");
+    CHECK(skills->isReadOnly() && skills->height() <= 95 &&
+          skills->toPlainText() == retries->offers[1].skillChoices.join('\n'));
+    CHECK(scene.button("LoomAiApprove")->isVisible() && consent()->height() < scene.view->height());
+    retries->offers[1].skillChoices.removeLast();
+    scene.button("LoomAiApprove")->click();
+    wait();
+    CHECK(!consent() && retries->tokens.isEmpty());
+    open("cancelled");
+    retries->offers[1].token = "rotated";
+    sessions.publish();
+    wait();
+    CHECK(!consent() && retries->tokens.isEmpty());
+
+    open("failed");
+    ++route.revision;
+    route.imageInputEnabled = true;
+    scene.button("LoomAiApprove")->click();
+    wait();
+    CHECK(!consent() && retries->tokens.isEmpty() && button("image"));
+    CHECK(open("image").contains("original.png"));
+    route.imageInputEnabled = false;
+    scene.button("LoomAiApprove")->click();
+    wait();
+    CHECK(!button("image") && retries->tokens.isEmpty());
+    open("failed");
+    ++route.revision;
+    scene.button("LoomAiApprove")->click();
+    wait();
+    CHECK(retries->tokens.isEmpty());
+    open("failed");
+    scene.view->bindRetries({});
+    wait();
+    CHECK(!consent() && !button("failed") && retries->tokens.isEmpty());
+    attach();
+    open("failed");
+    scene.view->hide();
+    wait();
+    CHECK(!consent() && retries->tokens.isEmpty());
+    scene.view->show();
+    wait();
+    preserved();
+
+    open("failed");
+    auto* confirm = scene.button("LoomAiApprove");
+    confirm->click();
+    confirm->click();
+    wait();
+    CHECK(retries->tokens.size() == 1 && retries->tokens.first() == "source-a" && !retries->requests.first().isEmpty());
+    CHECK(retries->route.model == route.model && retries->route.endpoint == route.endpoint &&
+          retries->route.revision == route.revision && !button("cancelled") && !scene.button("LoomAiSend")->isEnabled());
+    preserved();
+    retries->acceptance.reject(pr::makeError(pr::ErrorCode::ConfigConflict, "retry declined"));
+    wait();
+    CHECK(child<QLabel>(*scene.view, "LoomAiError")->text() == "retry declined");
+    preserved();
+    retries->acceptance = pr::Promise<void>();
+    open("failed");
+    scene.button("LoomAiApprove")->click();
+    wait();
+    CHECK(retries->requests.size() == 2 && retries->requests.first() != retries->requests.last());
+    retries->offers.removeFirst();
+    sessions.publish();
+    retries->acceptance.resolve();
+    wait();
+    CHECK(!button("failed") && scene.button("LoomAiSend")->isEnabled());
+    preserved();
+
+    retries->acceptance = pr::Promise<void>();
+    open("cancelled");
+    scene.button("LoomAiApprove")->click();
+    wait();
+    CHECK(retries->tokens.size() == 3 && retries->tokens.last() == "rotated");
+    scene.view->bindRetries({});
+    attach();
+    retries->acceptance.reject(pr::makeError(pr::ErrorCode::ServiceRetiring, "obsolete"));
+    wait();
+    CHECK(child<QLabel>(*scene.view, "LoomAiError")->text() != "obsolete" && scene.button("LoomAiSend")->isEnabled());
+    preserved();
+    open("cancelled");
+    state.selectedId = "B";
+    sessions.publish();
+    wait();
+    CHECK(!consent() && !button("cancelled") && retries->tokens.size() == 3);
+    scene.view->bindRetries({});
+    (void)provider.retire();
+    (void)provider.release();
+}
+
 void preview()
 {
     const auto font = QFontDatabase::addApplicationFont("C:/Windows/Fonts/msyh.ttc");
@@ -2350,6 +2569,7 @@ int main(int argc, char** argv)
         run("schedules", {schedules});
         run("read_artifacts", {readArtifacts});
         run("plan_review", {planReview});
+        run("retry", {retry});
         CHECK(ran);
         return 0;
     } catch (const std::exception& e) {

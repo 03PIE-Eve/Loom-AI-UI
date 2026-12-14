@@ -7,6 +7,7 @@
 #include <loom_ai/plan_review_session.hpp>
 #include <loom_ai/read_artifact_session.hpp>
 #include <loom_ai/reminder_session.hpp>
+#include <loom_ai/retry_session.hpp>
 #include <loom_ai/schedule_session.hpp>
 #include <loom_ai/title_session.hpp>
 #include <loom_ai/workflow_session.hpp>
@@ -42,6 +43,7 @@ using Reminders = std::optional<pr::ServiceRef<ports::ReminderSessionPort>>;
 using Schedules = std::optional<pr::ServiceRef<ports::ScheduleSessionPort>>;
 using ReadArtifacts = std::optional<pr::ServiceRef<ports::ReadArtifactSessionPort>>;
 using PlanReviews = std::optional<pr::ServiceRef<ports::PlanReviewSessionPort>>;
+using Retries = std::optional<pr::ServiceRef<ports::RetrySessionPort>>;
 using Scheduler = std::shared_ptr<pr::IScheduler>;
 
 class Sidebar;
@@ -69,10 +71,12 @@ public:
     void bindSchedules(Schedules source);
     void bindReadArtifacts(ReadArtifacts source);
     void bindPlanReviews(PlanReviews source);
+    void bindRetries(Retries source);
 
 protected:
     void resizeEvent(QResizeEvent*) override;
     void showEvent(QShowEvent*) override;
+    void hideEvent(QHideEvent*) override;
     void changeEvent(QEvent*) override;
 
 private:
@@ -94,6 +98,15 @@ private:
     void send();
     QString draftKey() const;
     void submit(ports::SubmitIntent intent);
+    struct RetryPreview {
+        ports::RetryOffer offer;
+        QString prompt;
+        bool matches(const RetryPreview& other) const;
+    };
+    QHash<QString, RetryPreview> currentRetries() const;
+    void updateRetries();
+    void retryTurn(const QString& run);
+    void resetRetry();
     void attachFile(const ports::WorkspaceBrowserScope&, const QString&, const QByteArray&);
     void invalidateFile();
     void chooseImage();
@@ -201,6 +214,10 @@ private:
     bool reviewAvailable_ = false, reviewStopping_ = false;
     quint64 reviewGeneration_ = 0;
     QByteArray reviewPending_;
+    Retries retries_;
+    std::optional<RetryPreview> retryApproval_;
+    quint64 retryGeneration_ = 0;
+    bool retryPending_ = false;
     ports::SummarySnapshot summaryState_;
     QVector<ports::SessionTurn> turns_;
     QPointer<SummaryDialog> summary_;

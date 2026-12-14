@@ -106,6 +106,8 @@ public:
         if (!artifacts.hasValue()) return pr::failedTask(artifacts.error());
         const auto reviews = bindings->reviews->observe(context, planReviewSessionKey);
         if (!reviews.hasValue()) return pr::failedTask(reviews.error());
+        const auto retries = bindings->retries->observe(context, retrySessionKey);
+        if (!retries.hasValue()) return pr::failedTask(retries.error());
         pr::Runtime browser([files = bindings->files](pr::Context child) {
             const auto browser = child.consume<WorkspaceBrowserPort>({workspaceBrowserKey});
             if (!browser.hasValue()) return pr::failedTask(browser.error());

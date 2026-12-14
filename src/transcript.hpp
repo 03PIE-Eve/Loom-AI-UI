@@ -3,6 +3,7 @@
 #include <QScrollArea>
 #include <QHash>
 #include <QPointer>
+#include <QSet>
 
 class QVBoxLayout;
 
@@ -20,6 +21,7 @@ public:
     void navigate(const QString& query);
     void retryDecision(const QString& runId, const QString& actionId);
     void updateResources(const QHash<QString, QString>& types);
+    void updateRetries(const QSet<QString>& runs);
     void updateReadArtifacts(const QHash<QString, QString>& pending, const QStringList& artifacts);
     QVBoxLayout* planArea(const QString& run) const;
 private:

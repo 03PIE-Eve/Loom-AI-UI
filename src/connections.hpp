@@ -60,6 +60,7 @@ struct Connections {
     using Schedules = Connection<ports::ScheduleSessionPort>;
     using Artifacts = Connection<ports::ReadArtifactSessionPort>;
     using Reviews = Connection<ports::PlanReviewSessionPort>;
+    using Retries = Connection<ports::RetrySessionPort>;
     std::shared_ptr<FilesConnection> files = std::make_shared<FilesConnection>();
     std::shared_ptr<Catalog> catalog = std::make_shared<Catalog>(&Workbench::bindModelCatalog);
     std::shared_ptr<Details> details = std::make_shared<Details>(&Workbench::bindDetails);
@@ -71,6 +72,7 @@ struct Connections {
     std::shared_ptr<Schedules> schedules = std::make_shared<Schedules>(&Workbench::bindSchedules);
     std::shared_ptr<Artifacts> artifacts = std::make_shared<Artifacts>(&Workbench::bindReadArtifacts);
     std::shared_ptr<Reviews> reviews = std::make_shared<Reviews>(&Workbench::bindPlanReviews);
+    std::shared_ptr<Retries> retries = std::make_shared<Retries>(&Workbench::bindRetries);
     void bind(Workbench* view)
     {
         files->bind(view->files());
@@ -84,6 +86,7 @@ struct Connections {
         schedules->bind(view);
         artifacts->bind(view);
         reviews->bind(view);
+        retries->bind(view);
     }
 };
 } // namespace loom::chat
