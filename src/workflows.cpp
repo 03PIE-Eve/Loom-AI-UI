@@ -131,18 +131,27 @@ void Workbench::launchWorkflow()
     stack->addWidget(status);
     auto* start = new QPushButton(tr("确认并运行"), dialog);
     start->setObjectName("LoomAiWorkflowStart");
-    stack->addWidget(start, 0, Qt::AlignRight);
-    auto valid = [start, names, inputs] {
+    auto* schedule = new QPushButton(tr("预约…"), dialog);
+    schedule->setObjectName("LoomAiWorkflowSchedule");
+    schedule->setVisible(canOpenSchedules(true));
+    auto* actions = new QHBoxLayout;
+    actions->addStretch();
+    actions->addWidget(schedule);
+    actions->addWidget(start);
+    stack->addLayout(actions);
+    auto valid = [start, schedule, names, inputs] {
         const auto& editors = inputs.at(names->currentIndex());
-        start->setEnabled(!editors.isEmpty() && std::all_of(editors.cbegin(), editors.cend(), [](auto* field) {
+        const bool ready = !editors.isEmpty() && std::all_of(editors.cbegin(), editors.cend(), [](auto* field) {
             return !field->toPlainText().trimmed().isEmpty() && field->toPlainText().isValidUtf16();
-        }));
+        });
+        start->setEnabled(ready);
+        schedule->setEnabled(ready);
     };
     connect(names, qOverload<int>(&QComboBox::currentIndexChanged), dialog, valid);
     for (const auto& fields : inputs)
         for (auto* field : fields) connect(field, &QPlainTextEdit::textChanged, dialog, valid);
     valid();
-    connect(start, &QPushButton::clicked, dialog, [this, names, choices, inputs, dialog, status, route = route_] {
+    auto launch = [this, names, choices, inputs, dialog, status, route = route_](bool later) {
         if (!canLaunchWorkflow() || !dialog->isVisible()) return;
         const int index = names->currentIndex();
         const auto& definition = choices.at(index);
@@ -157,6 +166,11 @@ void Workbench::launchWorkflow()
         QVector<ports::WorkflowTextField> fields;
         for (auto* input : inputs.at(index)) fields.append({input->property("fieldId").toString(), input->toPlainText()});
         if (ports::workflowInputDigest(definition.id, fields).isEmpty()) return;
+        if (later) {
+            if (!canOpenSchedules(true)) { status->setText(tr("当前无法预约工作流。")); return; }
+            openSchedules(definition, fields);
+            return;
+        }
         ports::SubmitIntent intent{selected_, QUuid::createUuid().toString(QUuid::WithoutBraces),
                                    definition.label, route, workspace_};
         intent.agent = true;
@@ -178,7 +192,9 @@ void Workbench::launchWorkflow()
                 status->setText(QString::fromStdString(result.error().message));
             }
         });
-    });
+    };
+    connect(start, &QPushButton::clicked, dialog, [launch] { launch(false); });
+    connect(schedule, &QPushButton::clicked, dialog, [launch] { launch(true); });
     dialog->open();
 }
 

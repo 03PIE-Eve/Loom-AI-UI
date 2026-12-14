@@ -110,7 +110,15 @@ bool SessionCatalogOrder::reconcile(const QVector<loom_ai::ports::SessionRow>& c
     QHash<QString, QStringList> groups;
     for (auto it = byWorkspace.cbegin(); it != byWorkspace.cend(); ++it)
         groups.insert(it.key(), reconciled(groups_.value(it.key()), it.value()));
-    if (flat == flat_ && groups == groups_) return false;
+    const auto same = [](const QStringList& lhs, const QStringList& rhs) {
+        return std::equal(lhs.cbegin(), lhs.cend(), rhs.cbegin(), rhs.cend());
+    };
+    bool unchanged = groups.size() == groups_.size() && same(flat, flat_);
+    for (auto it = groups.cbegin(); unchanged && it != groups.cend(); ++it) {
+        const auto previous = groups_.constFind(it.key());
+        unchanged = previous != groups_.cend() && same(previous.value(), it.value());
+    }
+    if (unchanged) return false;
     flat_ = std::move(flat);
     groups_ = std::move(groups);
     return true;

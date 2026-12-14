@@ -209,6 +209,9 @@ void Workbench::buildComposer()
         if (canOpenReminders()) {
             menu->addAction(tr("会话提醒…"), this, &Workbench::openReminders)->setObjectName("LoomAiReminders");
         }
+        if (canOpenSchedules()) {
+            menu->addAction(tr("定时工作流…"), this, [this] { openSchedules(); })->setObjectName("LoomAiSchedules");
+        }
         if (canLaunchWorkflow()) {
             menu->addAction(tr("运行工作流…"), this, &Workbench::launchWorkflow)->setObjectName("LoomAiStartWorkflow");
         }
@@ -231,7 +234,8 @@ void Workbench::buildComposer()
                     choosePreset(id);
                 });
                 action->setData(item.id);
-                action->setEnabled(!file_ && !image_ && !document_ && !search_ && !submitting_ && !archived_);
+                action->setEnabled((item.id == "material-workflow" || (!file_ && !document_)) &&
+                                   !image_ && !search_ && !submitting_ && !archived_);
                 action->setCheckable(true);
                 action->setChecked(preset_ == item.id);
             }
@@ -445,6 +449,7 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
         if (workflowEditor_) workflowEditor_->reject();
         if (goalEditor_) goalEditor_->reject();
         if (reminderDialog_) reminderDialog_->reject();
+        if (scheduleDialog_) scheduleDialog_->reject();
         clearAttachment();
     }
     if (key != draftKey()) {
@@ -456,6 +461,7 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
     for (const auto& row : snapshot.sessions)
         if (row.id == selected_) { archived_ = row.archived; break; }
     if (archived_ && reminderDialog_) reminderDialog_->reject();
+    if (archived_ && scheduleDialog_) scheduleDialog_->reject();
     activeRun_.clear();
     for (const auto& turn : snapshot.turns)
         if (turn.running) activeRun_ = turn.runId;
@@ -524,7 +530,8 @@ void Workbench::updateActions()
     updateGoalButton();
     editor_->setReadOnly(submitting_ || archived_);
     completions_->setDirectoriesAvailable(canSearch() && files_->hasDirectories());
-    editor_->setPlaceholderText(archived_ ? tr("恢复归档后可继续对话") : tr("想聊点什么？"));
+    editor_->setPlaceholderText(archived_ ? tr("恢复归档后可继续对话") :
+        preset_ == "material-workflow" && !file_ && !document_ ? tr("添加一份资料，再输入摘要指令") : tr("想聊点什么？"));
 }
 
 QString Workbench::draftKey() const
@@ -561,6 +568,10 @@ void Workbench::send()
 {
     if (!send_->isEnabled() || !activeRun_.isEmpty() || approval_) return;
     if (runExactCommand(editor_->toPlainText().trimmed())) return;
+    if (preset_ == "material-workflow" && !file_ && !document_) {
+        showError(tr("请先添加一个 UTF-8 文档或工作区文件。"));
+        return;
+    }
     if (route_.model.trimmed().isEmpty() || route_.endpoint.trimmed().isEmpty()) { openSettings(); return; }
     ports::SubmitIntent intent{selected_, QUuid::createUuid().toString(QUuid::WithoutBraces),
                                editor_->toPlainText().trimmed(), route_, workspace_, file_, image_, agent_, search_,

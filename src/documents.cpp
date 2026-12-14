@@ -24,7 +24,24 @@ bool completed(const ports::SessionTurn& turn)
 
 bool Workbench::acceptsAttachment() const
 {
-    return !submitting_ && !archived_ && !approval_ && preset_.isEmpty() && !search_;
+    return !submitting_ && !archived_ && !approval_ && (preset_.isEmpty() || preset_ == "material-workflow") && !search_;
+}
+
+std::optional<ports::SessionDocument> Workbench::readDocument(const QString& path, QString& error)
+{
+    const QFileInfo source(path);
+    QFile input(path);
+    if (!source.isFile() || source.size() > limit || !input.open(QIODevice::ReadOnly)) {
+        error = tr("请选择不超过 4 MiB 的可读文本文件。");
+        return {};
+    }
+    auto bytes = input.read(limit + 1);
+    if (bytes.startsWith("\xef\xbb\xbf")) bytes.remove(0, 3);
+    if (input.error() != QFile::NoError || !validText(bytes)) {
+        error = tr("文档为空、超过 4 MiB 或不是有效的 UTF-8 文本。");
+        return {};
+    }
+    return ports::SessionDocument{source.fileName(), bytes, {}, {}};
 }
 
 void Workbench::chooseDocument()
@@ -37,21 +54,13 @@ void Workbench::chooseDocument()
     dialog->setNameFilter(tr("文本文件 (*.txt *.md *.csv *.tsv *.json *.log *.xml *.yaml *.yml);;所有文件 (*)"));
     connect(dialog, &QFileDialog::fileSelected, this, [this, revision = attachmentRevision_](const QString& path) {
         if (revision != attachmentRevision_ || !acceptsAttachment()) return;
-        const QFileInfo source(path);
-        QFile input(path);
-        if (!source.isFile() || source.size() > limit || !input.open(QIODevice::ReadOnly)) {
-            showError(tr("请选择不超过 4 MiB 的可读文本文件。"));
-            return;
-        }
-        auto bytes = input.read(limit + 1);
-        if (bytes.startsWith("\xef\xbb\xbf")) bytes.remove(0, 3);
-        if (input.error() != QFile::NoError || !validText(bytes)) {
-            showError(tr("文档为空、超过 4 MiB 或不是有效的 UTF-8 文本。"));
-            return;
-        }
+        QString error;
+        auto document = readDocument(path, error);
+        if (!document) { showError(error); return; }
         clearAttachment();
-        document_ = ports::SessionDocument{source.fileName(), bytes, {}, {}};
+        document_ = std::move(document);
         updateAttachment();
+        updateActions();
         editor_->setFocus();
         showError({});
     });
@@ -107,6 +116,7 @@ void Workbench::chooseExcerpt(const QString& run)
         excerpt_ = selection;
         document_ = ports::SessionDocument{selection.materialName(), bytes, {}, {}};
         updateAttachment();
+        updateActions();
         dialog->accept();
         editor_->setFocus();
         showError({});

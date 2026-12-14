@@ -61,6 +61,7 @@ void Workbench::attachFile(const ports::WorkspaceBrowserScope& scope, const QStr
     if (!acceptsAttachment()) { showError(tr("请先切换至默认 Agent 或直接问答。")); return; }
     clearAttachment();
     file_ = ports::SessionFile{scope.workspaceId, scope.root.identity, path, digest, {}, {}};
+    updateActions();
     if (width() < 655) files_->hidePanel();
     updateAttachment();
     showError({});

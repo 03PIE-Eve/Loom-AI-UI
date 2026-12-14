@@ -3,6 +3,7 @@
 #include <loom_ai/compaction.hpp>
 #include <loom_ai/goal_session.hpp>
 #include <loom_ai/reminder_session.hpp>
+#include <loom_ai/schedule_session.hpp>
 #include <loom_ai/title_session.hpp>
 #include <loom_ai/workflow_session.hpp>
 #include "history_excerpt.hpp"
@@ -32,6 +33,7 @@ using Workflows = std::optional<pr::ServiceRef<ports::WorkflowSessionPort>>;
 using Goals = std::optional<pr::ServiceRef<ports::GoalSessionPort>>;
 using Titles = std::optional<pr::ServiceRef<ports::TitleSessionPort>>;
 using Reminders = std::optional<pr::ServiceRef<ports::ReminderSessionPort>>;
+using Schedules = std::optional<pr::ServiceRef<ports::ScheduleSessionPort>>;
 using Scheduler = std::shared_ptr<pr::IScheduler>;
 
 class Sidebar;
@@ -52,6 +54,7 @@ public:
     void bindGoals(Goals source);
     void bindTitles(Titles source);
     void bindReminders(Reminders source);
+    void bindSchedules(Schedules source);
 
 protected:
     void resizeEvent(QResizeEvent*) override;
@@ -82,6 +85,7 @@ private:
     void chooseImage();
     static std::optional<ports::SessionImage> validateImage(const QString& name, QByteArray bytes);
     void chooseDocument();
+    static std::optional<ports::SessionDocument> readDocument(const QString& path, QString& error);
     void chooseExcerpt(const QString& run);
     bool validExcerpt() const;
     bool acceptsAttachment() const;
@@ -124,6 +128,8 @@ private:
     void sendGoal(ports::GoalCommand command);
     bool canOpenReminders() const;
     void openReminders();
+    bool canOpenSchedules(bool forTemplate = false) const;
+    void openSchedules(ports::WorkflowTemplateDefinition definition = {}, QVector<ports::WorkflowTextField> fields = {});
 
     Sessions sessions_;
     Models models_;
@@ -154,6 +160,8 @@ private:
     bool goalPending_ = false;
     Reminders reminders_;
     QPointer<QDialog> reminderDialog_;
+    Schedules schedules_;
+    QPointer<QDialog> scheduleDialog_;
     ports::SummarySnapshot summaryState_;
     QVector<ports::SessionTurn> turns_;
     QPointer<SummaryDialog> summary_;

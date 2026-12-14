@@ -1552,6 +1552,141 @@ void reminders()
     (void)provider.release();
 }
 
+struct ScheduleStub final : ScheduleSessionPort {
+    ScheduleSnapshot state;
+    QVector<SubmitIntent> intents;
+    QStringList cancels;
+    ScheduleSnapshot schedules() const override { return state; }
+    pr::Task<void> schedule(SubmitIntent intent, QString historyId, qint64 due, qint64 expires,
+                            std::optional<ReminderCalendarRule> rule, int maxRuns,
+                            QString templateId, QVector<WorkflowTextField> fields) override
+    {
+        CHECK(intent.sessionId == state.sessionId && historyId == state.historyId && !intent.file && !intent.image);
+        CHECK(intent.workspaceId == state.workspaceId && intent.agent && !intent.submissionId.isEmpty());
+        if (templateId.isEmpty()) {
+            CHECK(!rule && maxRuns == 1 && due > 0 && expires > due && fields.isEmpty());
+            CHECK(intent.text == "总结" && intent.document && intent.document->name == "source.md");
+            CHECK(intent.document->approvedEndpoint == intent.route.endpoint && intent.document->approvedModel == intent.route.model);
+        } else {
+            CHECK(templateId == "template" && rule && maxRuns == 4 && due == 0 && expires > 0);
+            CHECK(!intent.document && fields.size() == 1 && fields.first().id == "topic" && fields.first().text == "明确需求");
+        }
+        intents.append(intent);
+        return pr::completedTask();
+    }
+    pr::Task<void> cancel(QString history, QString session, QString id) override
+    {
+        CHECK(history == state.historyId && session == state.sessionId);
+        cancels << id;
+        return pr::completedTask();
+    }
+};
+
+void schedules()
+{
+    Scene scene;
+    auto service = std::make_shared<ScheduleStub>();
+    auto provider = scene.services.stage<ScheduleSessionPort>({scheduleSessionKey}, service).value();
+    CHECK(provider.publish().hasValue());
+    auto& port = *scene.sessions;
+    auto& state = service->state;
+    port.state.selectedId = state.sessionId = "A";
+    port.state.selectedWorkspaceId = state.workspaceId = "ws";
+    port.state.agentAvailable = true;
+    port.state.presets = {{"material-workflow", "资料摘要"}};
+    port.publish();
+    state.historyId = "history";
+    state.available = state.recurring = state.templateOnce = state.templateRecurring = true;
+    state.rows = {{"existing", "报告", "model", "等待中", 0, true}};
+    scene.view->bindSchedules(scene.services.find<ScheduleSessionPort>({scheduleSessionKey}).value());
+    auto sendText = [&](const QString& text) {
+        scene.editor()->setPlainText(text);
+        scene.button("LoomAiSend")->click();
+        wait();
+    };
+    sendText("/schedule");
+    auto* dialog = child<QDialog>(*scene.view, "LoomAiScheduledWorkflowDialog");
+    scene.button("LoomAiScheduledWorkflowCancel")->click();
+    wait();
+    CHECK(service->cancels.size() == 1 && service->cancels.first() == "existing");
+    const QByteArray contents("资料快照");
+    QTemporaryDir dir;
+    CHECK(dir.isValid());
+    const auto path = dir.filePath("source.md");
+    auto write = [&](QByteArray bytes) {
+        QFile file(path);
+        CHECK(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size());
+    };
+    write(contents);
+    scene.button("LoomAiScheduledWorkflowChoose")->click();
+    wait();
+    auto* picker = child<QFileDialog>(*dialog, "LoomAiScheduledWorkflowPicker");
+    CHECK(QMetaObject::invokeMethod(picker, "fileSelected", Qt::DirectConnection, Q_ARG(QString, path)));
+    picker->reject();
+    child<QPlainTextEdit>(*dialog, "LoomAiScheduledWorkflowPrompt")->setPlainText("总结");
+    scene.button("LoomAiScheduledWorkflowReviewButton")->click();
+    wait();
+    CHECK(service->intents.isEmpty() && port.submissions.isEmpty());
+    CHECK(child<QPlainTextEdit>(*scene.view, "LoomAiScheduledWorkflowReviewPreview")->toPlainText() == "资料快照");
+    CHECK(child<QLabel>(*scene.view, "LoomAiScheduledWorkflowReviewSha256")->text() ==
+          QString::fromLatin1(QCryptographicHash::hash(contents, QCryptographicHash::Sha256).toHex()));
+    write("内容已改变");
+    scene.button("LoomAiScheduledWorkflowConfirm")->click();
+    wait();
+    CHECK(service->intents.size() == 1 && service->intents.last().document->utf8 == contents);
+    scene.button("LoomAiScheduledWorkflowReviewButton")->click();
+    wait();
+    ++scene.models->route.revision;
+    scene.button("LoomAiScheduledWorkflowConfirm")->click();
+    wait();
+    CHECK(service->intents.size() == 1);
+    dialog->reject();
+    wait();
+
+    auto workflow = std::make_shared<WorkflowStub>();
+    auto workflows = scene.services.stage<WorkflowSessionPort>({workflowSessionKey}, workflow).value();
+    CHECK(workflows.publish().hasValue());
+    workflow->state.sessionId = "A";
+    workflow->state.templates = {{"template", "流程", {{"topic", "主题"}}}};
+    scene.view->bindWorkflows(scene.services.find<WorkflowSessionPort>({workflowSessionKey}).value());
+    sendText("/workflow");
+    child<QPlainTextEdit>(*scene.view, "LoomAiWorkflowInput")->setPlainText("明确需求");
+    scene.button("LoomAiWorkflowSchedule")->click();
+    wait();
+    auto* kind = child<QComboBox>(*scene.view, "LoomAiScheduledWorkflowKind");
+    kind->setCurrentIndex(kind->findData("daily"));
+    child<QSpinBox>(*scene.view, "LoomAiScheduledWorkflowMaxRuns")->setValue(4);
+    scene.button("LoomAiScheduledWorkflowReviewButton")->click();
+    wait();
+    CHECK(child<QPlainTextEdit>(*scene.view, "LoomAiScheduledWorkflowReviewPrompt")->toPlainText().contains("明确需求"));
+    scene.button("LoomAiScheduledWorkflowConfirm")->click();
+    wait();
+    CHECK(service->intents.size() == 2 && workflow->starts == 0 && port.submissions.isEmpty());
+    scene.view->bindSchedules({});
+    scene.view->bindWorkflows({});
+    wait();
+    CHECK(!scene.view->findChild<QDialog*>("LoomAiScheduledWorkflowDialog"));
+    (void)provider.retire();
+    (void)provider.release();
+    (void)workflows.retire();
+    (void)workflows.release();
+
+    sendText("/material-workflow");
+    sendText("资料摘要");
+    CHECK(port.submissions.isEmpty() && scene.button("LoomAiMode")->isChecked());
+    sendText("/attach");
+    auto* file = child<QFileDialog>(*scene.view, "LoomAiDocumentPicker");
+    CHECK(QMetaObject::invokeMethod(file, "fileSelected", Qt::DirectConnection, Q_ARG(QString, path)));
+    file->reject();
+    sendText("资料摘要");
+    scene.button("LoomAiApprove")->click();
+    wait();
+    CHECK(port.submissions.size() == 1 && port.submissions.first().presetId == "material-workflow");
+    CHECK(port.submissions.first().agent && port.submissions.first().document->utf8 == "内容已改变");
+    port.acceptance.resolve();
+    wait();
+}
+
 void preview()
 {
     const auto font = QFontDatabase::addApplicationFont("C:/Windows/Fonts/msyh.ttc");
@@ -1615,24 +1750,21 @@ int main(int argc, char** argv)
     QApplication app(argc, argv);
     try {
         if (app.arguments().contains("--preview")) { preview(); return 0; }
-        admission();
-        navigation();
-        settings();
-        catalog();
-        summaries();
-        browser();
-        imageInput();
-        enhanced();
-        search();
-        completions();
-        documents();
-        presets();
-        persistence();
-        detailViews();
-        workflows();
-        automaticTitles();
-        goals();
-        reminders();
+        const auto group = app.arguments().value(1);
+        bool ran = false;
+        auto run = [&](const char* name, std::initializer_list<void(*)()> cases) {
+            if (!group.isEmpty() && group != name) return;
+            ran = true;
+            for (auto test : cases) test();
+        };
+        run("start_conversation", {admission, navigation, settings});
+        run("session_history", {catalog, summaries, persistence, detailViews, automaticTitles});
+        run("materials", {browser, imageInput, documents});
+        run("agent", {enhanced, search, completions, presets});
+        run("workflows", {workflows, goals});
+        run("reminders", {reminders});
+        run("schedules", {schedules});
+        CHECK(ran);
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "UI test failed: " << e.what() << '\n';

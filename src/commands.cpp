@@ -13,7 +13,7 @@
 namespace loom::chat {
 namespace {
 const QSet<QString> builtins{"new", "sessions", "find", "model", "agent", "direct", "search", "files", "image", "attach",
-                             "compact", "workflow", "goal", "reminder"};
+                             "compact", "workflow", "goal", "reminder", "schedule"};
 
 QString commandName(const QString& id)
 {
@@ -36,6 +36,7 @@ void Workbench::installCompletions(QVBoxLayout* stack)
             if (canLaunchWorkflow()) options.append({"workflow", tr("/workflow　运行工作流…")});
             if (canOpenGoal()) options.append({"goal", tr("/goal　会话目标…")});
             if (canOpenReminders()) options.append({"reminder", tr("/reminder　会话提醒…")});
+            if (canOpenSchedules()) options.append({"schedule", tr("/schedule　定时工作流…")});
             if ((summaryState_.available || !summaryState_.activeText.isEmpty()) &&
                 !selected_.isEmpty() && activeRun_.isEmpty()) options.append({"compact", tr("/compact　会话摘要…")});
             if (agent_) options.append({"direct", tr("/direct　直接问答")});
@@ -44,8 +45,9 @@ void Workbench::installCompletions(QVBoxLayout* stack)
             if (files_->available()) options.append({"files", tr("/files　浏览工作区文件")});
             if (route_.imageInputEnabled && !agent_) options.append({"image", tr("/image　添加本地图片…")});
             if (acceptsAttachment()) options.append({"attach", tr("/attach　添加本地文档…")});
-            if (agentAvailable_ && !file_ && !image_ && !document_ && !search_) {
+            if (agentAvailable_ && !image_ && !search_) {
                 for (const auto& preset : presets_) {
+                    if ((file_ || document_) && preset.id != "material-workflow") continue;
                     const auto command = commandName(preset.id);
                     if (command.isEmpty()) continue;
                     options.append({"preset:" + preset.id, "/" + command + "　" + preset.label});
@@ -103,6 +105,11 @@ bool Workbench::runExactCommand(const QString& input)
         else showError(tr("请在已保存的会话中使用提醒。"));
         return true;
     }
+    if (name == "schedule") {
+        if (canOpenSchedules()) { editor_->clear(); openSchedules(); }
+        else showError(tr("请在已保存的会话中使用定时工作流。"));
+        return true;
+    }
     if (builtins.contains(name)) {
         editor_->clear();
         runCommand(name);
@@ -120,7 +127,7 @@ bool Workbench::runExactCommand(const QString& input)
         return true;
     }
     if (name == "plan" || name == "ask" || name == "skill-routing" || name == "analysis" ||
-        name == "team-text" || name == "delegated-review") {
+        name == "team-text" || name == "delegated-review" || name == "material-workflow") {
         showError(tr("当前未提供该 Agent 预设。"));
         return true;
     }
@@ -136,6 +143,7 @@ void Workbench::runCommand(const QString& action)
     else if (action == "workflow" && canLaunchWorkflow()) launchWorkflow();
     else if (action == "goal" && canOpenGoal()) openGoal();
     else if (action == "reminder" && canOpenReminders()) openReminders();
+    else if (action == "schedule" && canOpenSchedules()) openSchedules();
     else if (action == "attach" && acceptsAttachment()) chooseDocument();
     else if (action.startsWith("excerpt:") && acceptsAttachment()) chooseExcerpt(action.mid(8));
     else if (action.startsWith("preset:")) choosePreset(action.mid(7));
@@ -159,7 +167,10 @@ void Workbench::choosePreset(const QString& id)
 {
     if (submitting_ || archived_ || !agentAvailable_ || approval_ || image_) return;
     if (!id.isEmpty()) {
-        if (file_ || document_ || search_) { showError(tr("该预设仅支持文本，请先移除本轮资料。")); return; }
+        if (search_ || ((file_ || document_) && id != "material-workflow")) {
+            showError(tr("该预设不支持当前资料，请先移除本轮资料。"));
+            return;
+        }
         if (std::none_of(presets_.cbegin(), presets_.cend(), [&](const auto& entry) { return entry.id == id; })) {
             showError(tr("该预设已变化，请重新选择。"));
             return;

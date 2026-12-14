@@ -19,7 +19,8 @@ add_library(loom_conversation STATIC
     src/plan_checklist.cpp src/user_question_card.cpp src/questions.cpp src/documents.cpp
     src/catalog_order.cpp src/catalog_settings.cpp src/conversation_diagnostics_dialog.cpp
     src/details.cpp src/workflows.cpp src/goals.cpp src/title_settings.cpp
-    src/reminders.cpp src/reminder_dialog.cpp src/reminder_schedule_editor.cpp)
+    src/reminders.cpp src/reminder_dialog.cpp src/reminder_schedule_editor.cpp
+    src/scheduled_workflow_dialog.cpp src/schedules.cpp)
 set_target_properties(loom_conversation PROPERTIES AUTOMOC ON)
 target_link_libraries(loom_conversation PUBLIC Qt5::Widgets PluginRuntime::Qt LoomAi::Contracts)
 target_include_directories(loom_conversation PUBLIC src)
@@ -44,6 +45,8 @@ if(BUILD_TESTING)
     find_package(Qt5 5.15.2 EXACT CONFIG REQUIRED COMPONENTS Test)
     add_executable(loom_ai_ui_tests tests/conversation.cpp)
     target_link_libraries(loom_ai_ui_tests PRIVATE loom_conversation Qt5::Test)
-    add_test(NAME ui.start_conversation COMMAND loom_ai_ui_tests)
-    set_tests_properties(ui.start_conversation PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 25)
+    foreach(group IN ITEMS start_conversation session_history materials agent workflows reminders schedules)
+        add_test(NAME ui.${group} COMMAND loom_ai_ui_tests ${group})
+        set_tests_properties(ui.${group} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 25)
+    endforeach()
 endif()
