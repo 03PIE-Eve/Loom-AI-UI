@@ -2,6 +2,7 @@
 
 #include <loom_ai/compaction.hpp>
 #include <loom_ai/goal_session.hpp>
+#include <loom_ai/read_artifact_session.hpp>
 #include <loom_ai/reminder_session.hpp>
 #include <loom_ai/schedule_session.hpp>
 #include <loom_ai/title_session.hpp>
@@ -34,6 +35,7 @@ using Goals = std::optional<pr::ServiceRef<ports::GoalSessionPort>>;
 using Titles = std::optional<pr::ServiceRef<ports::TitleSessionPort>>;
 using Reminders = std::optional<pr::ServiceRef<ports::ReminderSessionPort>>;
 using Schedules = std::optional<pr::ServiceRef<ports::ScheduleSessionPort>>;
+using ReadArtifacts = std::optional<pr::ServiceRef<ports::ReadArtifactSessionPort>>;
 using Scheduler = std::shared_ptr<pr::IScheduler>;
 
 class Sidebar;
@@ -55,6 +57,7 @@ public:
     void bindTitles(Titles source);
     void bindReminders(Reminders source);
     void bindSchedules(Schedules source);
+    void bindReadArtifacts(ReadArtifacts source);
 
 protected:
     void resizeEvent(QResizeEvent*) override;
@@ -98,7 +101,12 @@ private:
     void updateAttachment();
     void approveScope(ports::SubmitIntent intent);
     void stop();
-    void decide(QString run, QString action, bool allow);
+    void decide(QString run, QString action, bool allow, bool retain);
+    void updateReadArtifacts();
+    void openReadArtifact(const QString& run);
+    void invalidateReadArtifact();
+    bool readDraftValid() const;
+    bool mayRetain(const QString& run, const QString& action) const;
     bool canSearch() const;
     void prepareSearch();
     void selectDirectory(const QString& directory);
@@ -162,6 +170,17 @@ private:
     QPointer<QDialog> reminderDialog_;
     Schedules schedules_;
     QPointer<QDialog> scheduleDialog_;
+    struct ReadDraft {
+        ports::ReadArtifactExcerpt selection;
+        ports::ModelRoute route;
+        QString name, text;
+    };
+    ReadArtifacts readArtifacts_;
+    ports::ReadArtifactSnapshot readState_;
+    QPointer<QDialog> readView_;
+    QString readPreviewRun_;
+    bool readPreviewArchived_ = false;
+    std::optional<ReadDraft> readDraft_;
     ports::SummarySnapshot summaryState_;
     QVector<ports::SessionTurn> turns_;
     QPointer<SummaryDialog> summary_;

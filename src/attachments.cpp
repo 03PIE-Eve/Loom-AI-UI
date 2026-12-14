@@ -84,13 +84,15 @@ void Workbench::clearAttachment()
     search_.reset();
     document_.reset();
     excerpt_.reset();
+    readDraft_.reset();
     updateAttachment();
     updateActions();
 }
 
 void Workbench::updateAttachment()
 {
-    const QString name = file_ ? file_->relativeFile : image_ ? image_->name : document_ ? document_->name : search_ ?
+    const QString name = readDraft_ ? tr("原文节录 · %1 · %2 字节").arg(readDraft_->name).arg(readDraft_->text.toUtf8().size()) :
+        file_ ? file_->relativeFile : image_ ? image_->name : document_ ? document_->name : search_ ?
         tr("查找 · %1").arg(search_->relativeDirectory.isEmpty() ? tr("工作区根目录") : search_->relativeDirectory) : QString{};
     attachment_->setVisible(!name.isEmpty());
     attachment_->setAccessibleName(tr("移除本轮资料 %1").arg(name));
@@ -110,6 +112,9 @@ void Workbench::approveScope(ports::SubmitIntent intent)
     if (search_) {
         const auto root = QDir::toNativeSeparators(QDir(files_->scope().root.path).filePath(search_->relativeDirectory));
         lines << tr("允许 Agent 在「%1」内请求检索吗？检索和后续读取需逐次批准，批准后的结果将发送给下列模型。").arg(root);
+    } else if (readDraft_) {
+        lines << tr("仅发送本轮问题和「%1」中选中的原文节录（%2 字节）。其余原文和历史留在本机。")
+                 .arg(readDraft_->name).arg(readDraft_->text.toUtf8().size());
     } else if (excerpt_) {
         lines << tr("仅发送本轮问题和所选回答节录，不附带其他历史内容。");
     } else if (!name.isEmpty()) {
@@ -120,7 +125,7 @@ void Workbench::approveScope(ports::SubmitIntent intent)
     lines << QString{} << intent.route.model << intent.route.endpoint;
     const auto title = history ? tr("本轮历史范围") : search_ ? tr("确认检索范围") : tr("确认发送本轮资料");
     auto* confirm = confirmation(this, title, lines.join('\n'), history ? tr("包含历史发送") : tr("确认发送"),
-                                 thumbnail, history);
+                                 thumbnail, history, readDraft_ ? readDraft_->text : QString{});
     approval_ = confirm;
     confirm->setObjectName(history ? "LoomAiHistoryConsent" : "LoomAiApproveAttachment");
     connect(confirm, &QDialog::finished, this,
@@ -134,6 +139,7 @@ void Workbench::approveScope(ports::SubmitIntent intent)
             || intent.text != editor_->toPlainText().trimmed() || intent.sessionId != selected_
             || intent.workspaceId != workspace_ || intent.agent != agent_ || (intent.agent && !agentAvailable_)
             || intent.presetId != preset_ || !validExcerpt() || (history && intent.historyApproval != historyApproval_)
+            || (readDraft_ && (!readDraftValid() || !intent.currentOnly || intent.agent))
             || current.model != intent.route.model
             || current.endpoint != intent.route.endpoint || current.revision != intent.route.revision
             || (intent.search && (!canSearch() || files_->scope().root.identity != intent.search->rootIdentity))

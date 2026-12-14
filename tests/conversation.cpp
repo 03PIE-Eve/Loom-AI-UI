@@ -1797,6 +1797,197 @@ void schedules()
     wait();
 }
 
+struct ArtifactStub final : ReadArtifactSessionPort {
+    ReadArtifactSnapshot state;
+    ReadArtifactPreview preview;
+    int retained = 0, opened = 0;
+    bool delayed = false;
+    pr::Promise<void> ready;
+    QVector<SubmitIntent> intents;
+    QVector<ReadArtifactExcerpt> excerpts;
+    ReadArtifactSnapshot readArtifacts() const override { return state; }
+    pr::Task<void> approveAndRetain(QString run, QString action) override
+    {
+        CHECK(state.pendingReads.value(run) == action);
+        ++retained;
+        return pr::completedTask();
+    }
+    pr::Task<void> openReadArtifact(QString session, QString run, std::shared_ptr<ReadArtifactPreview> out) override
+    {
+        CHECK(state.sessionId == session && state.artifacts.contains(run));
+        ++opened;
+        *out = preview;
+        return delayed ? ready.task() : pr::completedTask();
+    }
+    pr::Task<void> submitReadExcerpt(SubmitIntent input, ReadArtifactExcerpt excerpt) override
+    {
+        CHECK(input.currentOnly && !input.agent && !input.document && !input.image && !input.search && !input.file);
+        CHECK(input.presetId.isEmpty() && input.historyApproval.isEmpty() && input.sessionId == state.sessionId);
+        CHECK(input.workspaceId == state.workspaceId && input.route.model == preview.route.model);
+        CHECK(excerpt.runId == preview.runId && excerpt.permit == preview.permit);
+        intents.append(input);
+        excerpts.append(excerpt);
+        return pr::completedTask();
+    }
+};
+
+void readArtifacts()
+{
+    Scene scene;
+    auto& port = *scene.sessions;
+    auto service = std::make_shared<ArtifactStub>();
+    auto provider = scene.services.stage<ReadArtifactSessionPort>({readArtifactSessionKey}, service).value();
+    CHECK(provider.publish().hasValue());
+    auto& state = service->state;
+    state.sessionId = port.state.selectedId = "A";
+    state.workspaceId = port.state.selectedWorkspaceId = "workspace";
+    state.available = port.state.agentAvailable = true;
+    port.state.workspaces = {{"workspace", "工作区", "D:/local", "root"}};
+    port.state.sessions = {{"A", "本地原文", "workspace"}};
+    SessionTurn turn{"R", "检索", {}, {}, true};
+    turn.agent = true;
+    turn.pendingActionId = "search";
+    turn.pendingActionSummary = "查找目录";
+    auto publish = [&] {
+        port.state.turns = {turn};
+        port.publish();
+        wait();
+    };
+    publish();
+    auto* retain = child<QCheckBox>(*scene.view, "LoomAiRetainWorkspaceReadArtifact");
+    auto* allow = scene.button("LoomAiAllowTool");
+    CHECK(!retain->isVisible());
+    scene.view->bindReadArtifacts(scene.services.find<ReadArtifactSessionPort>({readArtifactSessionKey}).value());
+    CHECK(!retain->isVisible());
+    auto ask = [&](QString action) {
+        turn.pendingActionId = action;
+        turn.pendingActionSummary = "读取说明.md";
+        state.pendingReads.insert("R", action);
+        publish();
+        CHECK(retain->isVisible() && !retain->isChecked());
+    };
+    ask("read1");
+    allow->click();
+    wait();
+    CHECK(port.decisions == 1 && port.approved && service->retained == 0);
+    ask("read2");
+    retain->click();
+    scene.button("LoomAiDenyTool")->click();
+    wait();
+    CHECK(port.decisions == 2 && !port.approved && service->retained == 0);
+    ask("read3");
+    retain->click();
+    state.available = false;
+    allow->click();
+    wait();
+    CHECK(!retain->isVisible() && allow->isEnabled() && port.decisions == 2 && service->retained == 0);
+    state.available = true;
+    ask("read4");
+    retain->click();
+    QTest::mousePress(allow, Qt::LeftButton);
+    ask("read5");
+    QTest::mouseRelease(allow, Qt::LeftButton);
+    CHECK(service->retained == 0 && port.decisions == 2);
+    retain->click();
+    allow->click();
+    wait();
+    CHECK(service->retained == 1 && port.decisions == 2);
+
+    turn.running = false;
+    turn.answer = "检索报告";
+    turn.searchMetadata = "metadata";
+    turn.pendingActionId.clear();
+    turn.pendingActionSummary.clear();
+    state.pendingReads.clear();
+    state.artifacts.append("R");
+    port.state.historyApproval = QByteArray(64, '1');
+    publish();
+    auto* open = scene.button("LoomAiOpenWorkspaceReadArtifact");
+    CHECK(open->isVisible() && scene.button("LoomAiSearchResults")->isVisible());
+    auto& preview = service->preview;
+    const auto prefix = QString::fromUtf8("首行🙂\n");
+    const auto wanted = QString::fromUtf8("片段\n正文");
+    preview = {"A", "workspace", "R", "说明.md", prefix + wanted + "a" + QString(5000, QChar(u'文')),
+               QByteArray(64, 'a'), "single-use", false, scene.models->route};
+    auto select = [&](int start, int length) {
+        auto* body = child<QPlainTextEdit>(*scene.view, "LoomAiWorkspaceReadArtifactText");
+        CHECK(body->isReadOnly());
+        auto cursor = body->textCursor();
+        cursor.setPosition(start);
+        cursor.setPosition(start + length, QTextCursor::KeepAnchor);
+        body->setTextCursor(cursor);
+    };
+    scene.button("LoomAiMode")->click();
+    CHECK(scene.button("LoomAiMode")->isChecked());
+    open->click();
+    wait();
+    auto* use = scene.button("LoomAiUseWorkspaceReadArtifact");
+    CHECK(!use->isEnabled());
+    select(2, 1); // Only the high surrogate of the emoji.
+    CHECK(!use->isEnabled());
+    select(prefix.size() + wanted.size(), 1367);
+    CHECK(!use->isEnabled());
+    select(prefix.size() + wanted.size(), 1366); // One ASCII byte and 1365 three-byte characters.
+    CHECK(use->isEnabled());
+    select(prefix.size(), wanted.size());
+    use->click();
+    wait();
+    CHECK(!scene.button("LoomAiMode")->isChecked() && !scene.button("LoomAiMode")->isEnabled());
+    CHECK(scene.button("LoomAiRemoveAttachment")->isVisible());
+    scene.editor()->setPlainText("概述这段");
+    auto confirm = [&] {
+        scene.button("LoomAiSend")->click();
+        wait();
+        CHECK(child<QPlainTextEdit>(*scene.view, "LoomAiConfirmExcerpt")->toPlainText() == wanted);
+        CHECK(child<QLabel>(*scene.view, "LoomAiConfirmMessage")->text().contains("说明.md"));
+        CHECK(!scene.view->findChild<QDialog*>("LoomAiHistoryConsent"));
+    };
+    confirm();
+    scene.button("LoomAiReject")->click();
+    wait();
+    CHECK(service->intents.isEmpty() && scene.editor()->toPlainText() == "概述这段");
+    confirm();
+    scene.button("LoomAiApprove")->click();
+    wait();
+    CHECK(port.submissions.isEmpty() && service->intents.size() == 1 && service->intents.first().text == "概述这段");
+    const auto& selection = service->excerpts.first();
+    CHECK(selection.start == prefix.size() && selection.length == wanted.size());
+    CHECK(selection.selectionSha256 == QCryptographicHash::hash(wanted.toUtf8(), QCryptographicHash::Sha256).toHex());
+    CHECK(scene.editor()->toPlainText().isEmpty() && !scene.button("LoomAiRemoveAttachment")->isVisible());
+
+    open->click();
+    wait();
+    select(prefix.size(), wanted.size());
+    scene.button("LoomAiUseWorkspaceReadArtifact")->click();
+    wait();
+    scene.editor()->setPlainText("变更后保留草稿");
+    confirm();
+    ++scene.models->route.revision;
+    scene.button("LoomAiApprove")->click();
+    wait();
+    CHECK(service->intents.size() == 1 && port.submissions.isEmpty());
+    CHECK(!scene.button("LoomAiRemoveAttachment")->isVisible() && scene.editor()->toPlainText() == "变更后保留草稿");
+    preview.archived = port.state.sessions.first().archived = true;
+    preview.permit.clear();
+    publish();
+    open->click();
+    wait();
+    select(prefix.size(), wanted.size());
+    CHECK(!scene.button("LoomAiUseWorkspaceReadArtifact")->isEnabled());
+    child<QDialog>(*scene.view, "LoomAiWorkspaceReadArtifact")->reject();
+    wait();
+    service->delayed = true;
+    open->click();
+    wait();
+    scene.view->bindReadArtifacts({});
+    service->ready.resolve();
+    wait();
+    CHECK(!scene.view->findChild<QDialog*>("LoomAiWorkspaceReadArtifact"));
+    CHECK(!open->isVisible() && scene.button("LoomAiSearchResults")->isVisible());
+    (void)provider.retire();
+    (void)provider.release();
+}
+
 void preview()
 {
     const auto font = QFontDatabase::addApplicationFont("C:/Windows/Fonts/msyh.ttc");
@@ -1875,6 +2066,7 @@ int main(int argc, char** argv)
         run("workflows", {workflows, goals});
         run("reminders", {reminders});
         run("schedules", {schedules});
+        run("read_artifacts", {readArtifacts});
         CHECK(ran);
         return 0;
     } catch (const std::exception& e) {

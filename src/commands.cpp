@@ -40,12 +40,12 @@ void Workbench::installCompletions(QVBoxLayout* stack)
             if ((summaryState_.available || !summaryState_.activeText.isEmpty()) &&
                 !selected_.isEmpty() && activeRun_.isEmpty()) options.append({"compact", tr("/compact　会话摘要…")});
             if (agent_) options.append({"direct", tr("/direct　直接问答")});
-            else if (agentAvailable_ && !image_) options.append({"agent", tr("/agent　切换到 Agent")});
+            else if (agentAvailable_ && !image_ && !readDraft_) options.append({"agent", tr("/agent　切换到 Agent")});
             if (canSearch()) options.append({"search", tr("/search　查找工作区内容")});
             if (files_->available()) options.append({"files", tr("/files　浏览工作区文件")});
             if (route_.imageInputEnabled && !agent_) options.append({"image", tr("/image　添加本地图片…")});
             if (acceptsAttachment()) options.append({"attach", tr("/attach　添加本地文档…")});
-            if (agentAvailable_ && !image_ && !search_) {
+            if (agentAvailable_ && !image_ && !readDraft_ && !search_) {
                 for (const auto& preset : presets_) {
                     if ((file_ || document_) && preset.id != "material-workflow") continue;
                     const auto command = commandName(preset.id);
@@ -150,7 +150,7 @@ void Workbench::runCommand(const QString& action)
     else if (action == "find") navigate();
     else if (action == "compact") openSummary();
     else if (action == "direct") setAgent(false);
-    else if (action == "agent" && agentAvailable_ && !image_) setAgent(true);
+    else if (action == "agent" && agentAvailable_ && !image_ && !readDraft_) setAgent(true);
     else if (action == "search" && canSearch()) prepareSearch();
     else if (action == "files" && files_->available()) files_->showPanel();
     else if (action == "image" && route_.imageInputEnabled && !agent_) chooseImage();
@@ -165,7 +165,7 @@ QString Workbench::presetLabel() const
 
 void Workbench::choosePreset(const QString& id)
 {
-    if (submitting_ || archived_ || !agentAvailable_ || approval_ || image_) return;
+    if (submitting_ || archived_ || !agentAvailable_ || approval_ || image_ || readDraft_) return;
     if (!id.isEmpty()) {
         if (search_ || ((file_ || document_) && id != "material-workflow")) {
             showError(tr("该预设不支持当前资料，请先移除本轮资料。"));

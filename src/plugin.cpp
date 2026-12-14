@@ -98,6 +98,8 @@ public:
         if (!reminders.hasValue()) return pr::failedTask(reminders.error());
         const auto schedules = bindings->schedules->observe(context, scheduleSessionKey);
         if (!schedules.hasValue()) return pr::failedTask(schedules.error());
+        const auto artifacts = bindings->artifacts->observe(context, readArtifactSessionKey);
+        if (!artifacts.hasValue()) return pr::failedTask(artifacts.error());
         pr::Runtime browser([files = bindings->files](pr::Context child) {
             const auto browser = child.consume<WorkspaceBrowserPort>({workspaceBrowserKey});
             if (!browser.hasValue()) return pr::failedTask(browser.error());
