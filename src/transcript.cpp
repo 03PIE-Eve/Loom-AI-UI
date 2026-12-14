@@ -20,6 +20,27 @@
 
 namespace loom::chat {
 namespace {
+// Session searches simplified text. Translate the matched UTF-16 range back
+// to the original document so a single space can span tabs or whole paragraphs.
+QPair<int, int> historyMatch(const QString& source, const QString& query)
+{
+    const auto needle = query.simplified();
+    const auto start = source.simplified().indexOf(needle, 0, Qt::CaseInsensitive);
+    if (start < 0 || needle.isEmpty()) return {-1, 0};
+    int position = 0;
+    auto skipSpaces = [&] {
+        while (position < source.size() && source.at(position).isSpace()) ++position;
+    };
+    skipSpaces();
+    int first = position;
+    for (int i = 0; i < start + needle.size() && position < source.size(); ++i) {
+        if (i == start) first = position;
+        if (source.at(position).isSpace()) skipSpaces();
+        else ++position;
+    }
+    return {first, position - first};
+}
+
 class Text final : public LocalMarkdownBrowser {
 public:
     Text(QWidget* parent, const char* id) : LocalMarkdownBrowser(parent)
@@ -44,6 +65,16 @@ public:
     {
         const auto cursor = document()->find(query);
         if (cursor.isNull()) return false;
+        setTextCursor(cursor);
+        return true;
+    }
+    bool highlightHistory(const QString& query)
+    {
+        const auto [first, length] = historyMatch(document()->toRawText(), query);
+        if (first < 0) return false;
+        QTextCursor cursor(document());
+        cursor.setPosition(first + length);
+        cursor.setPosition(first, QTextCursor::KeepAnchor);
         setTextCursor(cursor);
         return true;
     }
@@ -409,6 +440,40 @@ void Transcript::findNext(const QString& query)
     }
 }
 
+bool Transcript::revealMessage(const QString& session, const QString& run, bool answer, const QString& query,
+                               bool simplifyWhitespace)
+{
+    if (session != session_ || run.isEmpty()) return false;
+    for (auto* row : rows_) {
+        if (row->run != run || (answer && (!row->complete || row->raw.isEmpty()))) continue;
+        QWidget* target = nullptr;
+        int offset = 0;
+        if (answer && row->checklist) {
+            target = row->checklist;
+            const auto plain = row->checklist->plainText();
+            const auto [at, length] = simplifyWhitespace ? historyMatch(plain, query)
+                : qMakePair(plain.indexOf(query, 0, Qt::CaseInsensitive), query.size());
+            if (at >= 0 && length) offset = row->checklist->highlight(at, length);
+        } else {
+            auto* text = answer ? row->reply : row->prompt;
+            target = text;
+            text->setFocus(Qt::ShortcutFocusReason);
+            if (!query.isEmpty() && (simplifyWhitespace ? text->highlightHistory(query) : text->highlight(query)))
+                offset = text->cursorRect().top();
+        }
+        // Selection can mount a completely new transcript. Supersede its queued
+        // scroll restore and let the document and checklist finish layout.
+        following_ = false;
+        const auto revision = ++scrollRevision_;
+        QTimer::singleShot(0, this, [this, guard = QPointer<QWidget>(target), offset, revision] {
+            if (guard && scrollRevision_ == revision)
+                ensureVisible(0, guard->mapTo(widget(), QPoint(0, offset)).y(), 0, 40);
+        });
+        return true;
+    }
+    return false;
+}
+
 void Transcript::navigate(const QString& query)
 {
     if (directory_) { directory_->raise(); directory_->activateWindow(); return; }
@@ -454,23 +519,11 @@ void Transcript::navigate(const QString& query)
     auto activate = [this, search, results, dialog] {
         auto* item = results->currentItem();
         if (!item) return;
-        for (auto* row : rows_) {
-            if (row->run != item->data(Qt::UserRole).toString()) continue;
-            auto* message = item->data(Qt::UserRole + 1).toBool() ? row->reply : row->prompt;
-            const auto term = search->text().trimmed();
-            dialog->accept();
-            ++scrollRevision_;
-            if (message == row->reply && row->checklist) {
-                const auto at = row->checklist->plainText().indexOf(term, 0, Qt::CaseInsensitive);
-                if (at >= 0 && !term.isEmpty()) row->checklist->highlight(at, term.size());
-                ensureWidgetVisible(row->checklist, 0, 8);
-                return;
-            }
-            message->setFocus(Qt::ShortcutFocusReason);
-            const auto offset = !term.isEmpty() && message->highlight(term) ? message->cursorRect().top() : 0;
-            ensureVisible(0, message->mapTo(widget(), QPoint(0, offset)).y(), 0, 40);
-            return;
-        }
+        const auto run = item->data(Qt::UserRole).toString();
+        const bool answer = item->data(Qt::UserRole + 1).toBool();
+        const auto term = search->text().trimmed();
+        dialog->accept();
+        revealMessage(session_, run, answer, term, false);
     };
     connect(results, &QListWidget::itemActivated, dialog, activate);
     connect(search, &QLineEdit::returnPressed, dialog, activate);

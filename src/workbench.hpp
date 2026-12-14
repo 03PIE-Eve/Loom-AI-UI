@@ -1,7 +1,9 @@
 #pragma once
 
 #include <loom_ai/compaction.hpp>
+#include <loom_ai/model_catalog.hpp>
 #include <loom_ai/goal_session.hpp>
+#include <loom_ai/history_search_session.hpp>
 #include <loom_ai/plan_review_session.hpp>
 #include <loom_ai/read_artifact_session.hpp>
 #include <loom_ai/reminder_session.hpp>
@@ -28,11 +30,13 @@ namespace loom::chat {
 namespace pr = plugin_runtime;
 namespace ports = loom_ai::ports;
 using Models = pr::ServiceRef<ports::ModelSettingsPort>;
+using ModelCatalog = std::optional<pr::ServiceRef<ports::ModelCatalogPort>>;
 using Sessions = pr::ServiceRef<ports::SessionPort>;
 using Summaries = pr::ServiceRef<ports::SessionSummaryPort>;
 using Details = std::optional<pr::ServiceRef<ports::SessionDetailsPort>>;
 using Workflows = std::optional<pr::ServiceRef<ports::WorkflowSessionPort>>;
 using Goals = std::optional<pr::ServiceRef<ports::GoalSessionPort>>;
+using HistorySearch = std::optional<pr::ServiceRef<ports::HistorySearchSessionPort>>;
 using Titles = std::optional<pr::ServiceRef<ports::TitleSessionPort>>;
 using Reminders = std::optional<pr::ServiceRef<ports::ReminderSessionPort>>;
 using Schedules = std::optional<pr::ServiceRef<ports::ScheduleSessionPort>>;
@@ -41,6 +45,7 @@ using PlanReviews = std::optional<pr::ServiceRef<ports::PlanReviewSessionPort>>;
 using Scheduler = std::shared_ptr<pr::IScheduler>;
 
 class Sidebar;
+class ModelSettings;
 class Transcript;
 class SummaryDialog;
 class Files;
@@ -55,8 +60,10 @@ public:
     bool connected() const { return subscription_ && summarySubscription_; }
     Files* files() const { return files_.get(); }
     void bindDetails(Details source);
+    void bindModelCatalog(ModelCatalog source);
     void bindWorkflows(Workflows source);
     void bindGoals(Goals source);
+    void bindHistorySearch(HistorySearch source);
     void bindTitles(Titles source);
     void bindReminders(Reminders source);
     void bindSchedules(Schedules source);
@@ -148,6 +155,7 @@ private:
 
     Sessions sessions_;
     Models models_;
+    ModelCatalog modelCatalog_;
     Summaries summaries_;
     Scheduler scheduler_;
     std::unique_ptr<ports::SessionSubscription> subscription_;
@@ -233,7 +241,7 @@ private:
     QLabel* error_ = nullptr;
     QPushButton* attachment_ = nullptr;
     QPushButton *model_ = nullptr, *send_ = nullptr, *stop_ = nullptr;
-    QPointer<QDialog> settings_;
+    QPointer<ModelSettings> settings_;
     QVariantAnimation* slide_ = nullptr;
 };
 } // namespace loom::chat

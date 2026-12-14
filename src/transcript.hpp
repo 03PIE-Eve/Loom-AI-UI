@@ -15,6 +15,8 @@ public:
                std::function<void(QString)> showResults, Decision step, std::function<void(QString, QString)> openResource);
     void display(const QString& id, const QVector<loom_ai::ports::SessionTurn>& turns, bool archived);
     void findNext(const QString& query);
+    bool revealMessage(const QString& session, const QString& run, bool answer, const QString& query,
+                       bool simplifyWhitespace = true);
     void navigate(const QString& query);
     void retryDecision(const QString& runId, const QString& actionId);
     void updateResources(const QHash<QString, QString>& types);

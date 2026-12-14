@@ -377,11 +377,17 @@ void Workbench::refreshModel()
     layoutContent();
 }
 
+void Workbench::bindModelCatalog(ModelCatalog source)
+{
+    modelCatalog_ = std::move(source);
+    if (settings_) settings_->bindCatalog(modelCatalog_);
+}
+
 void Workbench::openSettings()
 {
     if (settings_) { settings_->raise(); settings_->activateWindow(); return; }
     refreshModel();
-    auto* dialog = new ModelSettings(this, models_, scheduler_, route_);
+    auto* dialog = new ModelSettings(this, models_, scheduler_, route_, modelCatalog_);
     settings_ = dialog;
     connect(dialog, &QDialog::accepted, this, [this] {
         showError({});

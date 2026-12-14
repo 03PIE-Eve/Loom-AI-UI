@@ -41,6 +41,7 @@ CatalogSettings CatalogSettings::read(const QString& profile, const QString& his
     const auto profiles = readProfiles(profile);
     if (!profiles) return result;
     const auto settings = profiles->value(key(history)).toObject();
+    result.indexedHistorySearch = settings.value("indexedHistorySearch").toBool();
     const auto mode = settings.value("layout").toString();
     if (mode == "flat") result.layout = Layout::Flat;
     else if (mode == "tree") result.layout = Layout::Tree;
@@ -60,6 +61,7 @@ bool CatalogSettings::save(const QString& profile, const QString& history) const
     auto ids = collapsed.values();
     std::sort(ids.begin(), ids.end());
     profiles->insert(key(history), QJsonObject{{"layout", mode}, {"collapsed", QJsonArray::fromStringList(ids)},
+                                               {"indexedHistorySearch", indexedHistorySearch},
                                                {"order", QJsonDocument::fromJson(order.settings()).object()}});
     const auto data = QJsonDocument(QJsonObject{{"version", 1}, {"histories", *profiles}}).toJson(QJsonDocument::Compact);
     if (data.size() > maxSettingsBytes || !QDir().mkpath(profile)) return false;

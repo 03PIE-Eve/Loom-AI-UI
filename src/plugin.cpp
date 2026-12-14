@@ -86,12 +86,16 @@ public:
         const auto linked = context.inject(connection);
         if (!linked.hasValue()) return pr::failedTask(linked.error());
 
+        const auto catalog = bindings->catalog->observe(context, modelCatalogKey);
+        if (!catalog.hasValue()) return pr::failedTask(catalog.error());
         const auto details = bindings->details->observe(context, sessionDetailsKey);
         if (!details.hasValue()) return pr::failedTask(details.error());
         const auto workflows = bindings->workflows->observe(context, workflowSessionKey);
         if (!workflows.hasValue()) return pr::failedTask(workflows.error());
         const auto goals = bindings->goals->observe(context, goalSessionKey);
         if (!goals.hasValue()) return pr::failedTask(goals.error());
+        const auto history = bindings->history->observe(context, historySearchSessionKey);
+        if (!history.hasValue()) return pr::failedTask(history.error());
         const auto titles = bindings->titles->observe(context, titleSessionKey);
         if (!titles.hasValue()) return pr::failedTask(titles.error());
         const auto reminders = bindings->reminders->observe(context, reminderSessionKey);

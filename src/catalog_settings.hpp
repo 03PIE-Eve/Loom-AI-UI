@@ -8,6 +8,7 @@ struct CatalogSettings {
     Layout layout = Layout::Workspace;
     QSet<QString> collapsed;
     SessionCatalogOrder order;
+    bool indexedHistorySearch = false;
     static CatalogSettings read(const QString& profile, const QString& history);
     bool save(const QString& profile, const QString& history) const;
     static bool remove(const QString& profile);

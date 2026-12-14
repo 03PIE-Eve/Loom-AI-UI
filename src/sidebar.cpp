@@ -79,8 +79,10 @@ bool sameRows(const QVector<T>& a, const QVector<T>& b, F equal)
 }
 } // namespace
 
-Sidebar::Sidebar(QWidget* parent, std::function<void(ports::SessionCommand)> dispatch, std::function<void(QMenu*)> settings)
-    : QFrame(parent), dispatch_(std::move(dispatch)), settings_(std::move(settings))
+Sidebar::Sidebar(QWidget* parent, std::function<void(ports::SessionCommand)> dispatch,
+                 std::function<void(QMenu*)> settings, const QString& profile)
+    : QFrame(parent), dispatch_(std::move(dispatch)), settings_(std::move(settings)),
+      profile_(profile.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) : profile)
 {
     setObjectName("LoomAiSidebar");
     auto* layout = new QVBoxLayout(this);
@@ -103,6 +105,15 @@ Sidebar::Sidebar(QWidget* parent, std::function<void(ports::SessionCommand)> dis
         else { search_->clear(); search_->hide(); }
     });
     connect(menu_, &QPushButton::clicked, this, &Sidebar::manage);
+
+    historyButton_ = new QPushButton(tr("搜索会话内容"), this);
+    historyButton_->setObjectName("LoomAiHistorySearch");
+    historyButton_->setProperty("inlineAction", true);
+    historyButton_->setCursor(Qt::PointingHandCursor);
+    historyButton_->setMinimumHeight(26);
+    historyButton_->hide();
+    layout->addWidget(historyButton_);
+    connect(historyButton_, &QPushButton::clicked, this, &Sidebar::openHistorySearch);
 
     search_ = new QLineEdit(this);
     search_->setObjectName("LoomAiSessionQuery");
@@ -165,10 +176,12 @@ void Sidebar::resetCatalog()
     populate();
 }
 
-void Sidebar::saveCatalog()
+bool Sidebar::saveCatalog()
 {
-    if (!history_.isEmpty() && !catalogSettings_.save(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation), history_))
-        qWarning("Loom AI UI: could not save catalog settings");
+    if (history_.isEmpty()) return false;
+    if (catalogSettings_.save(profile_, history_)) return true;
+    qWarning("Loom AI UI: could not save catalog settings");
+    return false;
 }
 
 void Sidebar::setCatalog(const QString& historyId, const QVector<ports::SessionRow>& catalog)
@@ -181,7 +194,7 @@ void Sidebar::setCatalog(const QString& historyId, const QVector<ports::SessionR
     QSet<QString> pinned;
     if (changed) {
         history_ = historyId;
-        catalogSettings_ = CatalogSettings::read(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation), history_);
+        catalogSettings_ = CatalogSettings::read(profile_, history_);
     } else {
         for (const auto& row : catalog_) if (row.pinned) pinned.insert(row.id);
     }
@@ -258,6 +271,7 @@ void Sidebar::render(const ports::SessionSnapshot& state)
 
 void Sidebar::populate()
 {
+    refreshHistorySearch();
     const auto previous = list_->verticalScrollBar()->value();
     list_->clear();
     const auto ordered = catalogSettings_.order.visibleOrder(rows_, catalogSettings_.layout == Layout::Flat);

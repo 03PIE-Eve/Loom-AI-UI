@@ -7,11 +7,23 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QVBoxLayout>
 
 namespace loom::chat {
-ModelSettings::ModelSettings(QWidget* owner, Models models, Scheduler scheduler, ports::ModelRoute route)
-    : QDialog(owner), models_(std::move(models)), scheduler_(std::move(scheduler)), route_(std::move(route))
+namespace {
+// Service callbacks can be copied. Transfer the buffer once, and scrub it
+// here if the service retires before dispatch.
+struct PendingCredential {
+    QByteArray bytes;
+    ~PendingCredential() { bytes.fill('\0'); }
+};
+}
+
+ModelSettings::ModelSettings(QWidget* owner, Models models, Scheduler scheduler, ports::ModelRoute route,
+                             ModelCatalog catalog)
+    : QDialog(owner), models_(std::move(models)), catalog_(std::move(catalog)),
+      scheduler_(std::move(scheduler)), route_(std::move(route))
 {
     setObjectName("LoomAiModelSettings");
     setWindowTitle(tr("模型设置"));
@@ -27,6 +39,7 @@ ModelSettings::ModelSettings(QWidget* owner, Models models, Scheduler scheduler,
     endpoint_->setPlaceholderText("http://127.0.0.1:8000/v1/chat/completions");
     form->addRow(tr("本机端点"), endpoint_);
     choices_ = new QComboBox(this);
+    choices_->setObjectName("LoomAiModelChoices");
     choices_->setEditable(true);
     choices_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     choices_->setInsertPolicy(QComboBox::NoInsert);
@@ -47,6 +60,7 @@ ModelSettings::ModelSettings(QWidget* owner, Models models, Scheduler scheduler,
     credential_->setPlaceholderText(route_.hasCredential ? tr("已配置，留空保留原密钥") : tr("可选"));
     form->addRow(tr("密钥"), credential_);
     clear_ = new QCheckBox(tr("移除当前端点凭据"), this);
+    clear_->setObjectName("LoomAiClearCredential");
     clear_->setVisible(route_.hasCredential);
     form->addRow(clear_);
     image_ = new QCheckBox(tr("模型支持图片输入"), this);
@@ -69,63 +83,123 @@ ModelSettings::ModelSettings(QWidget* owner, Models models, Scheduler scheduler,
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     connect(buttons, &QDialogButtonBox::accepted, this, &ModelSettings::save);
     connect(discover_, &QPushButton::clicked, this, &ModelSettings::discover);
+    connect(this, &QDialog::finished, this, [this] {
+        cancel_.requestCancel();
+        const QSignalBlocker quiet(credential_);
+        credential_->clear();
+    });
+    connect(credential_, &QLineEdit::textChanged, this, &ModelSettings::invalidateCatalog);
     connect(clear_, &QCheckBox::toggled, this, [this](bool checked) {
+        const QSignalBlocker quiet(credential_);
         credential_->clear();
         credential_->setEnabled(!checked);
+        invalidateCatalog();
     });
     connect(model_, &QLineEdit::textChanged, this, [this] { image_->setChecked(false); });
     connect(endpoint_, &QLineEdit::textChanged, this, [this] {
         image_->setChecked(false);
-        stopDiscovery();
-        const auto entered = model_->text();
-        choices_->clear();
-        model_->setText(entered);
+        const QSignalBlocker quiet(clear_), noKey(credential_);
         clear_->setChecked(false);
+        credential_->setEnabled(true);
         const bool same = endpoint_->text().trimmed() == route_.endpoint && route_.hasCredential;
         clear_->setVisible(same);
         credential_->clear();
         credential_->setPlaceholderText(same ? tr("已配置，留空保留原密钥") : tr("可选"));
-        hint_->setText(tr("请核对接收消息的端点和模型。"));
+        invalidateCatalog();
     });
+    refreshAvailability();
     resize(qBound(300, owner->width() - 40, 485), sizeHint().height() + 10);
 }
 
 ModelSettings::~ModelSettings() { cancel_.requestCancel(); }
 
-void ModelSettings::stopDiscovery()
+void ModelSettings::bindCatalog(ModelCatalog catalog)
+{
+    catalog_ = std::move(catalog);
+    invalidateCatalog();
+}
+
+void ModelSettings::refreshAvailability()
+{
+    const auto endpoint = endpoint_->text().trimmed();
+    bool supported = false;
+    if (catalog_) {
+        const auto read = catalog_->withService([&](ports::ModelCatalogPort& source) {
+            supported = source.supports(endpoint);
+        });
+        supported = read.hasValue() && supported;
+    } else {
+        supported = !endpoint.isEmpty() && endpoint == route_.endpoint &&
+                    credential_->text().isEmpty() && !clear_->isChecked();
+    }
+    discover_->setEnabled(!discovering_ && supported);
+    apply_->setEnabled(!discovering_);
+    if (!supported) hint_->setText(tr("当前设置无法刷新列表，可手动输入模型 ID。"));
+}
+
+void ModelSettings::setChoices(const QStringList& names)
+{
+    const auto entered = model_->text();
+    const int cursor = model_->cursorPosition();
+    const QSignalBlocker quiet(model_), list(choices_);
+    choices_->clear();
+    choices_->addItems(names);
+    choices_->setCurrentIndex(choices_->findText(entered));
+    model_->setText(entered);
+    model_->setCursorPosition(cursor);
+}
+
+void ModelSettings::invalidateCatalog()
 {
     cancel_.requestCancel();
-    discover_->setEnabled(true);
+    if (choices_->count()) setChoices({});
+    hint_->setText(clear_->isChecked() ? tr("本次刷新不使用密钥。保存后才会移除原凭据。") :
+                   credential_->text().isEmpty() ? tr("请核对接收请求的端点和模型。") :
+                   tr("本次刷新使用输入的密钥，保存后才会更新配置。"));
+    refreshAvailability();
 }
 
 void ModelSettings::discover()
 {
-    stopDiscovery();
+    refreshAvailability();
+    if (!discover_->isEnabled()) return;
     cancel_ = pr::CancellationSource();
     const auto cancel = cancel_.token();
-    discover_->setEnabled(false);
+    discovering_ = true;
+    refreshAvailability();
     hint_->setText(tr("正在获取模型列表…"));
+    const auto endpoint = endpoint_->text().trimmed();
     auto names = std::make_shared<QStringList>();
     // Keep the service lease until the typed operation and its owner-thread callback settle.
-    const auto request = models_.invoke([names, scheduler = scheduler_, endpoint = endpoint_->text().trimmed(), cancel]
-                                        (ports::ModelSettingsPort& models) {
+    const auto collect = [names, scheduler = scheduler_](pr::Task<QStringList> pending) {
         pr::Promise<void> settled;
-        models.discover(endpoint, cancel).thenOn(scheduler, [settled, names](const pr::Result<QStringList>& result) {
+        pending.thenOn(scheduler, [settled, names](const pr::Result<QStringList>& result) {
             if (!result.hasValue()) settled.reject(result.error());
             else { *names = result.value(); settled.resolve(); }
         });
         return settled.task();
-    });
+    };
+    const auto key = std::make_shared<PendingCredential>();
+    key->bytes = credential_->text().toUtf8();
+    const bool useSaved = endpoint == route_.endpoint && route_.hasCredential &&
+                          !clear_->isChecked() && key->bytes.isEmpty();
+    const auto request = catalog_ ?
+        catalog_->invoke([collect, endpoint, cancel, key, useSaved, revision = route_.revision]
+                         (ports::ModelCatalogPort& source) {
+            std::optional<QByteArray> input;
+            if (!useSaved) input.emplace(std::move(key->bytes));
+            return collect(source.discover(endpoint, revision, std::move(input), cancel));
+        }) :
+        models_.invoke([collect, endpoint, cancel](ports::ModelSettingsPort& source) {
+            return collect(source.discover(endpoint, cancel));
+        });
     request.thenOn(scheduler_, [view = QPointer<ModelSettings>(this), names, cancel](const pr::Result<void>& result) {
-        if (!view || cancel.isCancellationRequested()) return;
-        view->discover_->setEnabled(true);
+        if (!view) return;
+        view->discovering_ = false;
+        view->refreshAvailability();
+        if (cancel.isCancellationRequested()) return;
         if (!result.hasValue()) { view->hint_->setText(QString::fromStdString(result.error().message)); return; }
-        const auto entered = view->model_->text();
-        const bool imageEnabled = view->image_->isChecked();
-        view->choices_->clear();
-        view->choices_->addItems(*names);
-        if (!entered.isEmpty()) view->model_->setText(entered);
-        if (view->model_->text() == entered) view->image_->setChecked(imageEnabled);
+        view->setChoices(*names);
         view->hint_->setText(names->isEmpty() ? tr("列表为空，可手动输入模型 ID。") :
                              tr("找到 %1 个模型，请选择后保存。").arg(names->size()));
     });
@@ -138,21 +212,24 @@ void ModelSettings::save()
         hint_->setText(tr("请填写端点和模型 ID。"));
         return;
     }
-    stopDiscovery();
+    cancel_.requestCancel();
     auto selected = route_;
     selected.model = model_->text().trimmed();
     selected.endpoint = endpoint_->text().trimmed();
     selected.imageInputEnabled = image_->isChecked();
-    ports::ModelSettingsChange change{selected, credential_->text().toUtf8(), clear_->isChecked()};
+    const auto key = std::make_shared<PendingCredential>();
+    key->bytes = credential_->text().toUtf8();
+    const QSignalBlocker quiet(credential_);
     credential_->clear();
     setEnabled(false);
-    models_.invoke([change = std::move(change)](ports::ModelSettingsPort& models) mutable {
-        return models.save(std::move(change));
+    models_.invoke([selected, key, clear = clear_->isChecked()](ports::ModelSettingsPort& models) {
+        return models.save({selected, std::move(key->bytes), clear});
     }).thenOn(scheduler_, [view = QPointer<ModelSettings>(this)](const pr::Result<void>& result) {
         if (!view) return;
         if (result.hasValue()) view->accept();
         else {
             view->setEnabled(true);
+            view->invalidateCatalog();
             view->hint_->setText(QString::fromStdString(result.error().message));
         }
     });
