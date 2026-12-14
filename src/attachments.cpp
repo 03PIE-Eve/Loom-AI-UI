@@ -6,6 +6,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QImageReader>
+#include <QLabel>
 #include <QPlainTextEdit>
 #include <QPushButton>
 
@@ -70,6 +71,7 @@ void Workbench::attachFile(const ports::WorkspaceBrowserScope& scope, const QStr
 
 void Workbench::invalidateFile()
 {
+    revokeFileReview();
     invalidateDirectories();
     invalidateSearch();
     if (file_ || search_) clearAttachment();
@@ -119,6 +121,7 @@ void Workbench::approveScope(ports::SubmitIntent intent)
     if (image_ && thumbnail.loadFromData(image_->bytes))
         thumbnail = thumbnail.scaled(128, 128, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     QStringList lines;
+    if (reviewChoice_) lines << reviewNotice_->text() << QString{};
     if (search_) {
         const auto root = QDir::toNativeSeparators(QDir(files_->scope().root.path).filePath(search_->relativeDirectory));
         if (skill) {

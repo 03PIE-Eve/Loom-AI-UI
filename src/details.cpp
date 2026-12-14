@@ -75,6 +75,8 @@ void Workbench::bindDetails(Details source)
             if (view->detailState_.historyId != state.historyId) {
                 view->invalidateAutoCompaction();
                 view->closeMaterialPreview();
+                view->closeFileReview();
+                view->revokeFileReview();
             }
             const bool changed = view->detailState_.historyId != state.historyId ||
                 view->detailState_.sessionId != state.sessionId;
@@ -88,7 +90,10 @@ void Workbench::bindDetails(Details source)
                             state.reports.cbegin(), state.reports.cend(), sameReport))
                 view->detailDialog_->reject();
             view->detailState_ = state;
-            if (changed) view->updateMaterials();
+            if (changed) {
+                view->updateMaterials();
+                view->updateFileReviewCards();
+            }
             if (changed) view->updatePlanReview();
             view->sidebar_->setCatalog(state.historyId, state.catalog);
             if (!view->imageSourceRun_.isEmpty() &&
@@ -121,6 +126,7 @@ void Workbench::updateResources()
 
 void Workbench::openResource(const QString& run, const QString& type)
 {
+    if (type == "file-review") { openFileReview(run); return; }
     if (type == "retry") { retryTurn(run); return; }
     if (type == "read-artifact") { openReadArtifact(run); return; }
     if (type == "workflow") { openWorkflow(run); return; }

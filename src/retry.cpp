@@ -73,6 +73,7 @@ void Workbench::updateRetries()
 void Workbench::retryTurn(const QString& run)
 {
     if (approval_ || submitting_ || !isVisible()) return;
+    revokeFileReview();
     const auto preview = currentRetries().value(run);
     const auto& offer = preview.offer;
     if (offer.token.isEmpty() || !routeCurrent(route_)) {

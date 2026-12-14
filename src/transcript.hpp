@@ -34,6 +34,7 @@ public:
     void navigate(const QString& query);
     void retryDecision(const QString& runId, const QString& actionId);
     void updateResources(const QHash<QString, QString>& types);
+    void updateWorkspaceReviews(const QHash<QString, QString>& info);
     using Material = loom_ai::ports::MaterialReference;
     void updateMaterials(const QVector<Material>& items, std::function<void(Material)> preview);
     void updateRetries(const QSet<QString>& runs);
