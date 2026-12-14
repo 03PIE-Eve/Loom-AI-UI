@@ -104,6 +104,7 @@ void Workbench::updateAttachment()
 void Workbench::approveScope(ports::SubmitIntent intent)
 {
     const bool history = !intent.historyApproval.isEmpty();
+    const auto compaction = intent.agent ? ports::AutoCompactionState{} : autoCompactionState(intent.route);
     const auto name = file_ ? file_->relativeFile : image_ ? image_->name : document_ ? document_->name : QString{};
     QPixmap thumbnail;
     if (image_ && thumbnail.loadFromData(image_->bytes))
@@ -122,6 +123,12 @@ void Workbench::approveScope(ports::SubmitIntent intent)
     }
     if (history) lines << tr("此前问答可能涉及资料、图片、工作区检索结果或本地工件。"
                              "是否同时发送历史问答文字及已应用的摘要？其中可能包含原文节录。旧附件和工件保留在本机。");
+    if (compaction.enabled && compaction.supported) {
+        if (file_ || image_ || document_ || readDraft_)
+            lines << tr("已开启自动压缩。允许同一服务通过 /tokenize 计量本轮问题和获准的本轮附件，仅发送本轮时也允许计量。");
+        else if (history)
+            lines << tr("包含历史时，同一服务可通过 /tokenize 计量获准的问答文字并自动压缩较早的问答。");
+    }
     lines << QString{} << intent.route.model << intent.route.endpoint;
     const auto title = history ? tr("本轮历史范围") : search_ ? tr("确认检索范围") : tr("确认发送本轮资料");
     auto* confirm = confirmation(this, title, lines.join('\n'), history ? tr("包含历史发送") : tr("确认发送"),
@@ -129,7 +136,7 @@ void Workbench::approveScope(ports::SubmitIntent intent)
     approval_ = confirm;
     confirm->setObjectName(history ? "LoomAiHistoryConsent" : "LoomAiApproveAttachment");
     connect(confirm, &QDialog::finished, this,
-            [this, confirm, history, revision = attachmentRevision_, intent = std::move(intent)](int answer) mutable {
+            [this, confirm, history, compaction, revision = attachmentRevision_, intent = std::move(intent)](int answer) mutable {
         if (approval_ != confirm) return;
         approval_.clear();
         if (answer != QDialog::Accepted && !(history && answer == CurrentOnly)) return;
@@ -142,10 +149,11 @@ void Workbench::approveScope(ports::SubmitIntent intent)
             || (readDraft_ && (!readDraftValid() || !intent.currentOnly || intent.agent))
             || current.model != intent.route.model
             || current.endpoint != intent.route.endpoint || current.revision != intent.route.revision
+            || (!intent.agent && !matchesAutoCompaction(compaction, intent.route))
             || (intent.search && (!canSearch() || files_->scope().root.identity != intent.search->rootIdentity))
             || (intent.image && !current.imageInputEnabled) || (intent.file && !files_->available())) {
             refreshModel();
-            showError(tr("会话、资料或模型已变化，请重新确认本轮消息。"));
+            showError(tr("会话、资料、模型或压缩设置已变化，请重新确认本轮消息。"));
             return;
         }
         if (answer == CurrentOnly) {

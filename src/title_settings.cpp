@@ -14,6 +14,7 @@ void Workbench::bindTitles(Titles source)
 void Workbench::addSessionSettings(QMenu* menu)
 {
     menu->addAction(tr("模型设置…"), this, &Workbench::openSettings);
+    addAutoCompaction(menu);
     if (!titles_) return;
     bool enabled = false;
     const auto read = titles_->withService([&](ports::TitleSessionPort& port) { enabled = port.autoTitle(); });

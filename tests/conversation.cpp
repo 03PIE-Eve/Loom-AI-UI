@@ -1510,6 +1510,211 @@ void automaticTitles()
     (void)provider.release();
 }
 
+struct AutoCompactionStub final : AutoCompactionSessionPort {
+    mutable AutoCompactionState state{"history", true, false};
+    mutable ModelRoute observed;
+    mutable int reads = 0;
+    int changes = 0;
+    bool hold = false;
+    pr::Promise<void> pending;
+    AutoCompactionState autoCompaction(ModelRoute route) const override
+    {
+        ++reads;
+        if (route.revision != observed.revision) state.enabled = false;
+        observed = route;
+        return state;
+    }
+    pr::Task<void> setAutoCompaction(QString history, ModelRoute route, bool enabled) override
+    {
+        CHECK(history == state.historyId && route.model == observed.model && route.endpoint == observed.endpoint &&
+              route.revision == observed.revision && (!enabled || state.supported));
+        ++changes;
+        if (hold) return pending.task();
+        state.enabled = enabled;
+        return pr::completedTask();
+    }
+};
+
+void automaticCompaction()
+{
+    Scene scene;
+    auto& sessions = *scene.sessions;
+    sessions.state.selectedId = "A";
+    sessions.state.turns = {{"first", "第一问", "第一答"}, {"last", "第二问", "第二答"}};
+    sessions.publish();
+    auto& summaries = *scene.summaries;
+    summaries.state.sessionId = "A";
+    summaries.state.available = true;
+    summaries.observer(summaries.state);
+    auto service = std::make_shared<AutoCompactionStub>();
+    auto provider = scene.services.stage<AutoCompactionSessionPort>({autoCompactionSessionKey}, service).value();
+    CHECK(provider.publish().hasValue());
+    const auto attach = [&] {
+        scene.view->bindAutoCompaction(scene.services.find<AutoCompactionSessionPort>({autoCompactionSessionKey}).value());
+    };
+    const auto menu = [&] {
+        scene.button("LoomAiSessionMenu")->click();
+        wait();
+        return scene.view->findChild<QAction*>("LoomAiAutoCompaction");
+    };
+    const auto closeMenu = [&] {
+        for (auto* item : scene.view->findChildren<QMenu*>()) item->close();
+        wait();
+    };
+    const auto toggle = [&] {
+        auto* action = menu();
+        CHECK(action && action->isEnabled() && action->isCheckable() && action->isChecked() == service->state.enabled);
+        action->trigger();
+        closeMenu();
+    };
+    const auto consent = [&] { return scene.view->findChild<QDialog*>("LoomAiAutoCompactionConsent"); };
+    const auto enable = [&] {
+        toggle();
+        CHECK(consent() && scene.button("LoomAiReject")->isDefault());
+        scene.button("LoomAiApprove")->click();
+        wait();
+    };
+    CHECK(!menu());
+    closeMenu();
+    attach();
+    service->state.supported = false;
+    CHECK(!menu()->isEnabled());
+    closeMenu();
+    service->state.supported = true;
+    toggle();
+    CHECK(consent() && !service->state.enabled && !scene.view->findChild<QAction*>("LoomAiAutoTitle"));
+    const auto message = child<QLabel>(*consent(), "LoomAiConfirmMessage")->text();
+    CHECK(message.contains(scene.models->route.model) && message.contains(scene.models->route.endpoint) &&
+          message.contains("/tokenize") && message.contains("历史问答文字") && message.contains("额外调用") &&
+          message.contains("旧附件原件") && message.contains("重新保存模型设置"));
+    scene.button("LoomAiReject")->click();
+    wait();
+    CHECK(!service->state.enabled && service->changes == 0);
+
+    toggle();
+    service->state.historyId = "different";
+    scene.button("LoomAiApprove")->click();
+    wait();
+    CHECK(!consent() && service->changes == 0);
+    toggle();
+    ++scene.models->route.revision;
+    scene.button("LoomAiApprove")->click();
+    wait();
+    CHECK(!consent() && service->changes == 0);
+    scene.view->hide();
+    scene.view->show();
+    wait();
+    toggle();
+    sessions.state.selectedId = "B";
+    sessions.publish();
+    wait();
+    CHECK(!consent() && service->changes == 0);
+    sessions.state.selectedId = "A";
+    sessions.publish();
+    toggle();
+    summaries.state.available = false;
+    summaries.observer(summaries.state);
+    wait();
+    CHECK(!consent() && service->changes == 0);
+    summaries.state.available = true;
+    summaries.observer(summaries.state);
+    toggle();
+    scene.view->bindAutoCompaction({});
+    wait();
+    CHECK(!consent() && service->changes == 0);
+    attach();
+    toggle();
+    scene.view->hide();
+    wait();
+    CHECK(!consent() && service->changes == 0);
+    scene.view->show();
+    wait();
+
+    auto titles = std::make_shared<TitleStub>();
+    auto title = scene.services.stage<TitleSessionPort>({titleSessionKey}, titles).value();
+    CHECK(title.publish().hasValue());
+    scene.view->bindTitles(scene.services.find<TitleSessionPort>({titleSessionKey}).value());
+    enable();
+    CHECK(service->state.enabled && service->changes == 1 && !titles->enabled && titles->calls == 0);
+    CHECK(menu()->isChecked());
+    CHECK(!child<QAction>(*scene.view, "LoomAiAutoTitle")->isChecked());
+    closeMenu();
+    toggle();
+    CHECK(!consent() && !service->state.enabled && service->changes == 2 && summaries.discarded == 0);
+    scene.editor()->setPlainText("/compact");
+    QTest::keyClick(scene.editor(), Qt::Key_Return);
+    wait();
+    auto* manual = child<QDialog>(*scene.view, "LoomAiSummary");
+    scene.button("LoomAiGenerateSummary")->click();
+    wait();
+    CHECK(summaries.endRun == "first" && service->changes == 2);
+    manual->reject();
+    wait();
+
+    // The new revision must be observed immediately, even before reopening the menu.
+    enable();
+    scene.button("LoomAiModel")->click();
+    wait();
+    auto* settings = child<QDialog>(*scene.view, "LoomAiModelSettings");
+    child<QLineEdit>(*settings, "LoomAiModelId")->setText("new-model");
+    const auto reads = service->reads;
+    child<QPushButton>(*settings, "LoomAiSaveModel")->click();
+    wait();
+    CHECK(service->reads > reads && service->observed.model == "new-model" &&
+          service->observed.revision == scene.models->route.revision && !service->state.enabled);
+    CHECK(!menu()->isChecked());
+    closeMenu();
+    enable();
+
+    QTemporaryDir temp;
+    CHECK(temp.isValid());
+    QFile material(temp.filePath("current.txt"));
+    CHECK(material.open(QIODevice::WriteOnly) && material.write("test material") > 0);
+    material.close();
+    sessions.state.historyApproval = "history-approval";
+    sessions.publish();
+    scene.editor()->setPlainText("/attach");
+    scene.button("LoomAiSend")->click();
+    wait();
+    auto* picker = child<QFileDialog>(*scene.view, "LoomAiDocumentPicker");
+    CHECK(QMetaObject::invokeMethod(picker, "fileSelected", Qt::DirectConnection, Q_ARG(QString, material.fileName())));
+    picker->reject();
+    wait();
+    scene.editor()->setPlainText("本轮问题");
+    scene.button("LoomAiSend")->click();
+    wait();
+    const auto consentText = child<QLabel>(*scene.view, "LoomAiConfirmMessage")->text();
+    CHECK(consentText.contains("/tokenize") && consentText.contains("仅发送本轮") && consentText.contains("current.txt"));
+    service->state.enabled = false;
+    scene.button("LoomAiCurrentOnly")->click();
+    wait();
+    CHECK(sessions.submissions.isEmpty() && scene.editor()->toPlainText() == "本轮问题" &&
+          scene.button("LoomAiRemoveAttachment")->isVisible());
+    scene.button("LoomAiSend")->click();
+    wait();
+    CHECK(!child<QLabel>(*scene.view, "LoomAiConfirmMessage")->text().contains("/tokenize"));
+    scene.button("LoomAiReject")->click();
+    wait();
+
+    service->hold = true;
+    enable();
+    CHECK(!menu()->isEnabled());
+    closeMenu();
+    scene.view->bindAutoCompaction({});
+    attach();
+    service->pending.reject(pr::makeError(pr::ErrorCode::ServiceRetiring, "stale setting"));
+    wait();
+    CHECK(child<QLabel>(*scene.view, "LoomAiError")->text() != "stale setting");
+    CHECK(menu()->isEnabled() && !titles->enabled && titles->calls == 0);
+    closeMenu();
+    scene.view->bindAutoCompaction({});
+    scene.view->bindTitles({});
+    (void)provider.retire();
+    (void)provider.release();
+    (void)title.retire();
+    (void)title.release();
+}
+
 struct GoalsStub final : GoalSessionPort {
     GoalSessionSnapshot state;
     QVector<GoalCommand> commands;
@@ -2570,6 +2775,7 @@ int main(int argc, char** argv)
         run("read_artifacts", {readArtifacts});
         run("plan_review", {planReview});
         run("retry", {retry});
+        run("auto_compaction", {automaticCompaction});
         CHECK(ran);
         return 0;
     } catch (const std::exception& e) {

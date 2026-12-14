@@ -98,6 +98,8 @@ public:
         if (!history.hasValue()) return pr::failedTask(history.error());
         const auto titles = bindings->titles->observe(context, titleSessionKey);
         if (!titles.hasValue()) return pr::failedTask(titles.error());
+        const auto compaction = bindings->compaction->observe(context, autoCompactionSessionKey);
+        if (!compaction.hasValue()) return pr::failedTask(compaction.error());
         const auto reminders = bindings->reminders->observe(context, reminderSessionKey);
         if (!reminders.hasValue()) return pr::failedTask(reminders.error());
         const auto schedules = bindings->schedules->observe(context, scheduleSessionKey);

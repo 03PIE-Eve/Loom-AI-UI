@@ -56,6 +56,7 @@ struct Connections {
     using Goals = Connection<ports::GoalSessionPort>;
     using History = Connection<ports::HistorySearchSessionPort>;
     using Titles = Connection<ports::TitleSessionPort>;
+    using AutoCompaction = Connection<ports::AutoCompactionSessionPort>;
     using Reminders = Connection<ports::ReminderSessionPort>;
     using Schedules = Connection<ports::ScheduleSessionPort>;
     using Artifacts = Connection<ports::ReadArtifactSessionPort>;
@@ -68,6 +69,7 @@ struct Connections {
     std::shared_ptr<Goals> goals = std::make_shared<Goals>(&Workbench::bindGoals);
     std::shared_ptr<History> history = std::make_shared<History>(&Workbench::bindHistorySearch);
     std::shared_ptr<Titles> titles = std::make_shared<Titles>(&Workbench::bindTitles);
+    std::shared_ptr<AutoCompaction> compaction = std::make_shared<AutoCompaction>(&Workbench::bindAutoCompaction);
     std::shared_ptr<Reminders> reminders = std::make_shared<Reminders>(&Workbench::bindReminders);
     std::shared_ptr<Schedules> schedules = std::make_shared<Schedules>(&Workbench::bindSchedules);
     std::shared_ptr<Artifacts> artifacts = std::make_shared<Artifacts>(&Workbench::bindReadArtifacts);
@@ -82,6 +84,7 @@ struct Connections {
         goals->bind(view);
         history->bind(view);
         titles->bind(view);
+        compaction->bind(view);
         reminders->bind(view);
         schedules->bind(view);
         artifacts->bind(view);

@@ -72,6 +72,7 @@ void Workbench::bindDetails(Details source)
     const auto bound = details_->withService([this](ports::SessionDetailsPort& provider) {
         detailsSubscription_ = provider.watch([view = QPointer<Workbench>(this)](const ports::SessionDetailsSnapshot& state) {
             if (!view || !view->details_) return;
+            if (view->detailState_.historyId != state.historyId) view->invalidateAutoCompaction();
             const bool changed = view->detailState_.historyId != state.historyId ||
                 view->detailState_.sessionId != state.sessionId;
             if (changed) {
