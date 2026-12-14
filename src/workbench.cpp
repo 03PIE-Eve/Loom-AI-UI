@@ -78,7 +78,7 @@ Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Sche
     column->setSizeConstraint(QLayout::SetNoConstraint);
     transcript_ = new Transcript(column_, [this](QString session, QString run) {
         command({ports::SessionAction::Branch, session, run});
-    }, [this](QString run, QString action, bool allow) { decide(run, action, allow); },
+    }, [this](QString run, QString action, bool allow, bool retain) { decide(run, action, allow, retain); },
        [this](const QString& run) { openSearch(run); },
        [this](QString run, QString step, bool checked) { checkStep(run, step, checked); },
        [this](QString run, QString type) { openResource(run, type); });
@@ -235,7 +235,7 @@ void Workbench::buildComposer()
                 });
                 action->setData(item.id);
                 action->setEnabled((item.id == "material-workflow" || (!file_ && !document_)) &&
-                                   !image_ && !search_ && !submitting_ && !archived_);
+                                   !image_ && !readDraft_ && !search_ && !submitting_ && !archived_);
                 action->setCheckable(true);
                 action->setChecked(preset_ == item.id);
             }
@@ -369,6 +369,7 @@ void Workbench::refreshModel()
     const auto read = models_.withService([this](ports::ModelSettingsPort& service) { route_ = service.current(); });
     if (!read.hasValue()) showError(QString::fromStdString(read.error().message));
     if (image_ && !route_.imageInputEnabled) clearAttachment();
+    if (readDraft_ && !readDraftValid()) invalidateReadArtifact();
     if (questions_->currentQuestion()) updateQuestions();
     model_->setAccessibleName(tr("模型设置 %1").arg(route_.model));
     model_->setToolTip(route_.model.isEmpty() ? tr("配置模型") : tr("模型设置 · %1").arg(route_.model));
@@ -497,6 +498,7 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
     sidebar_->render(snapshot);
     transcript_->display(selected_, snapshot.turns);
     updateResources();
+    updateReadArtifacts();
     if (!snapshot.error.isEmpty() || previous != selected_) showError(snapshot.error);
     updateActions();
     if (modeChange) {
@@ -523,12 +525,13 @@ void Workbench::updateActions()
     stop_->setEnabled(!stopping_ && running);
     model_->setEnabled(!submitting_);
     mode_->setVisible(agentAvailable_ || agent_);
-    mode_->setEnabled(!submitting_ && !image_);
+    mode_->setEnabled(!submitting_ && !image_ && !readDraft_);
     mode_->setChecked(agent_);
     const auto label = !agent_ ? tr("直接问答") : !validMode ? tr("改为问答") : preset_.isEmpty() ? tr("Agent") : presetLabelText;
     mode_->setText(mode_->fontMetrics().elidedText(label, Qt::ElideRight, 70).replace("&", "&&"));
     mode_->setFixedWidth(mode_->fontMetrics().horizontalAdvance(mode_->text()) + 14);
-    mode_->setToolTip(image_ ? tr("图片输入仅支持直接问答") : agent_ ? tr("%1 · 切换为直接问答").arg(label.toHtmlEscaped()) :
+    mode_->setToolTip(readDraft_ ? tr("原文节录仅支持直接问答") :
+                      image_ ? tr("图片输入仅支持直接问答") : agent_ ? tr("%1 · 切换为直接问答").arg(label.toHtmlEscaped()) :
                       tr("切换为 Agent 模式"));
     mode_->setAccessibleName(mode_->toolTip());
     attachment_->setEnabled(!submitting_);
@@ -548,7 +551,7 @@ QString Workbench::draftKey() const
 
 void Workbench::setAgent(bool enabled)
 {
-    if (submitting_ || approval_ || (enabled && (!agentAvailable_ || image_))) return;
+    if (submitting_ || approval_ || (enabled && (!agentAvailable_ || image_ || readDraft_))) return;
     if (!enabled && search_) clearAttachment();
     preset_.clear();
     agent_ = enabled;
@@ -557,12 +560,20 @@ void Workbench::setAgent(bool enabled)
     layoutContent();
 }
 
-void Workbench::decide(QString run, QString action, bool allow)
+void Workbench::decide(QString run, QString action, bool allow, bool retain)
 {
     for (const auto& turn : turns_) {
         if (turn.runId != run || turn.pendingActionId != action || !turn.running || !turn.agent) continue;
-        sessions_.invoke([run, action, allow](ports::SessionPort& port) { return port.answer(run, action, allow); })
-            .thenOn(scheduler_, [view = QPointer<Workbench>(this), session = selected_, run, action](const pr::Result<void>& result) {
+        if (retain && (!allow || !mayRetain(run, action))) {
+            showError(tr("保留原文的条件已变化，请重新核对本次审批。"));
+            updateReadArtifacts();
+            transcript_->retryDecision(run, action);
+            return;
+        }
+        const auto task = retain ?
+            readArtifacts_->invoke([run, action](ports::ReadArtifactSessionPort& port) { return port.approveAndRetain(run, action); }) :
+            sessions_.invoke([run, action, allow](ports::SessionPort& port) { return port.answer(run, action, allow); });
+        task.thenOn(scheduler_, [view = QPointer<Workbench>(this), session = selected_, run, action](const pr::Result<void>& result) {
                 if (!view || result.hasValue() || view->selected_ != session) return;
                 view->showError(QString::fromStdString(result.error().message));
                 view->transcript_->retryDecision(run, action);
@@ -586,22 +597,28 @@ void Workbench::send()
     // A quoted excerpt authorizes only the chosen selection. The source
     // answer must not also reach the model via an implicit history prefix.
     const bool usesHistory = preset_.isEmpty() || preset_ == "plan" || preset_ == "analysis" || preset_ == "user-question";
-    intent.currentOnly = excerpt_.has_value() || search_.has_value() || !usesHistory;
+    intent.currentOnly = excerpt_.has_value() || readDraft_.has_value() || search_.has_value() || !usesHistory;
     if (!intent.currentOnly) intent.historyApproval = historyApproval_;
-    if (file_ || image_ || search_ || document_ || !intent.historyApproval.isEmpty()) approveScope(std::move(intent));
+    if (file_ || image_ || search_ || document_ || readDraft_ || !intent.historyApproval.isEmpty()) approveScope(std::move(intent));
     else submit(std::move(intent));
 }
 
 void Workbench::submit(ports::SubmitIntent intent)
 {
+    if (readDraft_ && !readDraftValid()) { invalidateReadArtifact(); return; }
     const auto origin = draftKey();
     submitting_ = true;
     showError({});
     updateActions();
-    sessions_.invoke([intent](ports::SessionPort& port) { return port.submit(intent); })
-        .thenOn(scheduler_, [view = QPointer<Workbench>(this), origin](const pr::Result<void>& result) {
+    const bool read = readDraft_.has_value();
+    const auto task = read ?
+        readArtifacts_->invoke([intent, selection = readDraft_->selection](ports::ReadArtifactSessionPort& port) {
+            return port.submitReadExcerpt(intent, selection);
+        }) : sessions_.invoke([intent](ports::SessionPort& port) { return port.submit(intent); });
+    task.thenOn(scheduler_, [view = QPointer<Workbench>(this), origin, read](const pr::Result<void>& result) {
             if (!view) return;
             view->submitting_ = false;
+            if (read && view->draftKey() == origin && view->readDraft_) view->clearAttachment();
             if (!result.hasValue()) view->showError(QString::fromStdString(result.error().message));
             else {
                 view->drafts_.remove(origin);

@@ -98,6 +98,7 @@ void Files::render(const ports::SessionSnapshot& state)
     next.revision = scope_.revision + 1;
     scope_ = next;
     owner_->invalidateFile();
+    owner_->invalidateReadArtifact();
     if (!available()) return;
     if (!scope_.available) hidePanel();
     panel_->setScope(scope_);

@@ -3,6 +3,7 @@
 #include <QGraphicsBlurEffect>
 #include <QDialog>
 #include <QLabel>
+#include <QPlainTextEdit>
 #include <QVBoxLayout>
 #include <QPainter>
 #include <QPainterPath>
@@ -158,7 +159,7 @@ void revealComposer(QWidget* widget)
 }
 
 QDialog* confirmation(QWidget* owner, const QString& title, const QString& body, const QString& action,
-                      const QPixmap& thumbnail, bool offerCurrentOnly)
+                      const QPixmap& thumbnail, bool offerCurrentOnly, const QString& previewText)
 {
     auto* dialog = new QDialog(owner);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
@@ -180,6 +181,14 @@ QDialog* confirmation(QWidget* owner, const QString& title, const QString& body,
     message->setWordWrap(true);
     message->setText(body);
     layout->addWidget(message);
+    if (!previewText.isEmpty()) {
+        auto* selected = new QPlainTextEdit(previewText, dialog);
+        selected->setObjectName("LoomAiConfirmExcerpt");
+        selected->setAccessibleName(QDialog::tr("即将发送的节录"));
+        selected->setReadOnly(true);
+        selected->setMaximumHeight(105);
+        layout->addWidget(selected);
+    }
     auto* row = new QHBoxLayout;
     row->addStretch();
     auto* dismiss = new QPushButton(QDialog::tr("取消"), dialog);

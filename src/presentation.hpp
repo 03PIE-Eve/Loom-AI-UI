@@ -11,5 +11,5 @@ bool reduceMotion(const QWidget* widget);
 void revealComposer(QWidget* widget);
 inline constexpr int CurrentOnly = 2;
 QDialog* confirmation(QWidget* owner, const QString& title, const QString& body, const QString& action,
-                      const QPixmap& thumbnail = {}, bool offerCurrentOnly = false);
+                      const QPixmap& thumbnail = {}, bool offerCurrentOnly = false, const QString& previewText = {});
 } // namespace loom::chat

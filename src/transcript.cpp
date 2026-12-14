@@ -7,6 +7,7 @@
 #include <QAbstractTextDocumentLayout>
 #include <QApplication>
 #include <QClipboard>
+#include <QCheckBox>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -110,6 +111,12 @@ public:
         details->setTextFormat(Qt::PlainText);
         details->setTextInteractionFlags(Qt::TextSelectableByMouse);
         request->addWidget(details);
+        retain = new QCheckBox(tr("仅在本地保留文件原文"), approval);
+        retain->setObjectName("LoomAiRetainWorkspaceReadArtifact");
+        retain->setToolTip(tr("模型仅收到获准的节录。保留超过 4 KiB 的原文后，可在本轮结束后查看。"));
+        retain->hide();
+        request->addWidget(retain);
+        connect(retain, &QCheckBox::toggled, this, [this] { pressedDecision = nullptr; });
         auto* actions = new QHBoxLayout;
         auto button = [&](const char* id, const QString& name, bool allow) {
             auto* b = new QPushButton(name, approval);
@@ -121,7 +128,7 @@ public:
                 if (pressedDecision != b || action.isEmpty() || !approval->isEnabled()) return;
                 pressedDecision = nullptr;
                 approval->setEnabled(false);
-                log->decision_(run, action, allow);
+                log->decision_(run, action, allow, allow && !retain->isHidden() && retain->isChecked());
             });
         };
         button("LoomAiDenyTool", tr("拒绝"), false);
@@ -139,6 +146,13 @@ public:
         search->setCursor(Qt::PointingHandCursor);
         stack->addWidget(search, 0, Qt::AlignLeft);
         connect(search, &QPushButton::clicked, this, [this, log] { log->showResults_(run); });
+        original = new QPushButton(tr("查看本地文件原文"), this);
+        original->setObjectName("LoomAiOpenWorkspaceReadArtifact");
+        original->setProperty("inlineAction", true);
+        original->setCursor(Qt::PointingHandCursor);
+        original->hide();
+        stack->addWidget(original, 0, Qt::AlignLeft);
+        connect(original, &QPushButton::clicked, this, [this, log] { log->resource_(run, "read-artifact"); });
         resource = new QPushButton(this);
         resource->setObjectName("LoomAiTurnResource");
         resource->setProperty("inlineAction", true);
@@ -204,6 +218,7 @@ public:
         if (next != action || approvalSummary != turn.pendingActionSummary ||
             approvalModel != turn.model || approvalEndpoint != turn.endpoint) {
             pressedDecision = nullptr;
+            retain->setChecked(false);
             action = next;
             approvalSummary = turn.pendingActionSummary;
             approvalModel = turn.model;
@@ -246,6 +261,8 @@ public:
     QString run, raw, action;
     QString approvalSummary, approvalModel, approvalEndpoint;
     QPushButton* pressedDecision = nullptr;
+    QCheckBox* retain;
+    QPushButton* original;
     bool complete = false;
     Text *prompt, *reply;
     QLabel *status, *material, *metadata, *events, *details, *author;
@@ -259,7 +276,7 @@ public:
     PlanChecklist* checklist = nullptr;
 };
 
-Transcript::Transcript(QWidget* owner, std::function<void(QString, QString)> branch, Decision decide,
+Transcript::Transcript(QWidget* owner, std::function<void(QString, QString)> branch, ToolDecision decide,
                        std::function<void(QString)> showResults, Decision step,
                        std::function<void(QString, QString)> openResource)
     : QScrollArea(owner), branch_(std::move(branch)), decision_(std::move(decide)),
@@ -302,8 +319,24 @@ void Transcript::updateResources(const QHash<QString, QString>& types)
 
 void Transcript::retryDecision(const QString& runId, const QString& actionId)
 {
-    for (auto* row : rows_)
-        if (row->run == runId && row->action == actionId) row->approval->setEnabled(true);
+    for (auto* row : rows_) {
+        if (row->run != runId || row->action != actionId) continue;
+        row->retain->setChecked(false);
+        row->approval->setEnabled(true);
+    }
+}
+
+void Transcript::updateReadArtifacts(const QHash<QString, QString>& pending, const QStringList& artifacts)
+{
+    for (auto* row : rows_) {
+        const bool eligible = !row->action.isEmpty() && pending.value(row->run) == row->action;
+        if (row->retain->isHidden() == eligible) {
+            row->pressedDecision = nullptr;
+            row->retain->setChecked(false);
+            row->retain->setVisible(eligible);
+        }
+        row->original->setVisible(row->complete && artifacts.contains(row->run));
+    }
 }
 
 void Transcript::restore(int position)
