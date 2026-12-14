@@ -72,7 +72,10 @@ void Workbench::bindDetails(Details source)
     const auto bound = details_->withService([this](ports::SessionDetailsPort& provider) {
         detailsSubscription_ = provider.watch([view = QPointer<Workbench>(this)](const ports::SessionDetailsSnapshot& state) {
             if (!view || !view->details_) return;
-            if (view->detailState_.historyId != state.historyId) view->invalidateAutoCompaction();
+            if (view->detailState_.historyId != state.historyId) {
+                view->invalidateAutoCompaction();
+                view->closeMaterialPreview();
+            }
             const bool changed = view->detailState_.historyId != state.historyId ||
                 view->detailState_.sessionId != state.sessionId;
             if (changed) {
@@ -85,6 +88,7 @@ void Workbench::bindDetails(Details source)
                             state.reports.cbegin(), state.reports.cend(), sameReport))
                 view->detailDialog_->reject();
             view->detailState_ = state;
+            if (changed) view->updateMaterials();
             if (changed) view->updatePlanReview();
             view->sidebar_->setCatalog(state.historyId, state.catalog);
             if (!view->imageSourceRun_.isEmpty() &&

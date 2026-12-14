@@ -7,6 +7,7 @@
 #include <QApplication>
 #include <QBuffer>
 #include <QComboBox>
+#include <QCryptographicHash>
 #include <QCheckBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -1160,6 +1161,7 @@ void search()
 
 struct DirectoryStub final : WorkspaceFilesPort {
     QStringList requested;
+    QString nested = "manual";
     pr::Task<void> identify(QString, pr::CancellationToken, std::shared_ptr<WorkspaceRoot>) override
     { throw std::runtime_error("unexpected root change"); }
     pr::Task<void> readText(WorkspaceRoot, QString, QByteArray, pr::CancellationToken,
@@ -1170,10 +1172,315 @@ struct DirectoryStub final : WorkspaceFilesPort {
     {
         CHECK(root.identity == "verified");
         requested.append(relative);
-        out->entries = {{"../escape", true}, {"private.txt", false}, {relative.isEmpty() ? "docs" : "manual", true}};
+        out->entries = {{"../escape", true}, {"private.txt", false}, {relative.isEmpty() ? QString("docs") : nested, true}};
         return pr::completedTask();
     }
 };
+
+struct ReferenceService final : DirectoryReferenceSessionPort {
+    QVector<SubmitIntent> sent;
+    QVector<DirectoryReference> refs;
+    pr::CancellationToken cancellation;
+    pr::Promise<void> response;
+    pr::Task<void> submitWithDirectories(SubmitIntent request, QVector<DirectoryReference> directories,
+                                         pr::CancellationToken token) override
+    {
+        sent.append(std::move(request));
+        refs = std::move(directories);
+        cancellation = token;
+        return response.task();
+    }
+};
+
+void directoryReferences()
+{
+    BrowserStub browser;
+    pr::CancellationSource lifetime;
+    Scene scene;
+    auto& session = *scene.sessions;
+    auto& state = session.state;
+    auto refs = std::make_shared<ReferenceService>();
+    auto provider = scene.services.stage<DirectoryReferenceSessionPort>({directoryReferenceSessionKey}, refs).value();
+    auto directory = std::make_shared<DirectoryStub>();
+    directory->nested = "Sprint Notes";
+    auto files = scene.services.stage<WorkspaceFilesPort>({workspaceFilesKey}, directory).value();
+    CHECK(provider.publish().hasValue() && files.publish().hasValue());
+    auto attach = [&] {
+        scene.view->bindDirectoryReferences(scene.services.find<DirectoryReferenceSessionPort>({directoryReferenceSessionKey}).value());
+    };
+    auto mount = [&] {
+        scene.view->files()->mount(browser, lifetime.token(), scene.services.find<WorkspaceFilesPort>({workspaceFilesKey}).value());
+    };
+    auto* editor = scene.editor();
+    auto* choices = child<QListWidget>(*scene.view, "LoomAiComposerMenu");
+    auto* send = scene.button("LoomAiSend");
+    state.selectedWorkspaceId = "ws";
+    state.workspaces = {{"ws", "项目", "D:/workspace", "verified"}};
+    state.selectedId = "A";
+    session.publish();
+    mount();
+    auto focus = [&] {
+        scene.view->activateWindow();
+        editor->setFocus();
+        editor->moveCursor(QTextCursor::End);
+        wait();
+    };
+    focus();
+    editor->insertPlainText("@do");
+    wait();
+    CHECK(choices->isHidden() && directory->requested.isEmpty());
+    editor->clear();
+    attach();
+    const auto select = [&](bool nested) {
+        focus();
+        editor->insertPlainText("@do");
+        wait();
+        CHECK(choices->isVisible() && choices->count() == 1 && choices->currentItem()->text() == "docs/");
+        if (nested) {
+            QTest::keyClick(editor, Qt::Key_Tab);
+            wait();
+            CHECK(choices->currentItem()->text() == "Sprint Notes/");
+        }
+        QTest::keyClick(editor, Qt::Key_Return);
+        wait();
+        CHECK(!editor->extraSelections().isEmpty() && !scene.button("LoomAiRemoveAttachment")->isVisible());
+    };
+    editor->setPlainText("请说明 ");
+    select(true);
+    select(false);
+    select(false);
+    CHECK(editor->extraSelections().size() == 3 && !scene.button("LoomAiMode")->isChecked());
+    editor->moveCursor(QTextCursor::Start);
+    editor->insertPlainText("先");
+    const QString prompt = "先请说明 @\"docs/Sprint Notes/\" @docs/ @docs/";
+    CHECK(editor->toPlainText().trimmed() == prompt && session.submissions.isEmpty() && refs->sent.isEmpty());
+    CHECK(editor->extraSelections().first().cursor.selectedText() == "@\"docs/Sprint Notes/\"");
+    send->click();
+    wait();
+    CHECK(refs->sent.size() == 1 && refs->sent.first().text == prompt && !refs->sent.first().agent &&
+          !refs->sent.first().search && !refs->sent.first().file && !refs->sent.first().document &&
+          refs->refs.size() == 2 && refs->refs.first().relativeDirectory == "docs/Sprint Notes" &&
+          refs->refs.first().workspaceId == "ws" && refs->refs.first().rootIdentity == "verified" &&
+          refs->refs.last().relativeDirectory == "docs" && editor->isReadOnly());
+    auto fail = [&] {
+        refs->response.reject(pr::makeError(pr::ErrorCode::InvalidArgument, "目录引用已失效。草稿已保留。"));
+        wait();
+        refs->response = pr::Promise<void>();
+    };
+    state.selectedId = "B";
+    session.publish();
+    CHECK(refs->cancellation.isCancellationRequested() && editor->toPlainText().isEmpty());
+    fail();
+    CHECK(!child<QLabel>(*scene.view, "LoomAiError")->isVisible());
+    editor->setPlainText("留在 B");
+    state.selectedId = "A";
+    session.publish();
+    CHECK(editor->toPlainText().trimmed() == prompt && editor->extraSelections().size() == 3);
+    send->click();
+    wait();
+    CHECK(refs->sent.size() == 2);
+    scene.view->hide();
+    CHECK(refs->cancellation.isCancellationRequested());
+    fail();
+    scene.view->show();
+    wait();
+    CHECK(editor->toPlainText().trimmed() == prompt && !editor->isReadOnly());
+    send->click();
+    wait();
+    CHECK(refs->sent.size() == 3);
+    scene.view->bindDirectoryReferences({});
+    CHECK(refs->cancellation.isCancellationRequested());
+    fail();
+    send->click();
+    wait();
+    CHECK(session.submissions.isEmpty() && refs->sent.size() == 3);
+    attach();
+    state.workspaces[0].rootIdentity = "different";
+    session.publish();
+    send->click();
+    wait();
+    CHECK(editor->toPlainText().trimmed() == prompt && refs->sent.size() == 3 && session.submissions.isEmpty());
+    state.workspaces[0].rootIdentity = "verified";
+    session.publish();
+    scene.button("LoomAiFiles")->click();
+    wait();
+    browser.callbacks.attachmentSelected(browser.scope.revision, "file.md", QByteArray(64, 'a'));
+    send->click();
+    wait();
+    CHECK(child<QDialog>(*scene.view, "LoomAiApproveAttachment")->isVisible() && refs->sent.size() == 3);
+    scene.button("LoomAiApprove")->click();
+    wait();
+    CHECK(refs->sent.size() == 4 && refs->sent.last().file &&
+          refs->sent.last().file->approvedEndpoint == scene.models->route.endpoint);
+    auto* stop = scene.button("LoomAiStop");
+    CHECK(stop->isVisible() && stop->isEnabled() && stop->toolTip().contains("目录校验"));
+    stop->click();
+    CHECK(!stop->isEnabled() && refs->cancellation.isCancellationRequested() && session.cancelRun.isEmpty());
+    fail();
+    CHECK(editor->toPlainText().trimmed() == prompt && scene.button("LoomAiRemoveAttachment")->isVisible());
+    send->click();
+    wait();
+    scene.button("LoomAiApprove")->click();
+    wait();
+    CHECK(refs->sent.size() == 5 && !refs->cancellation.isCancellationRequested());
+    refs->response.resolve();
+    wait();
+    CHECK(editor->toPlainText().isEmpty() && editor->extraSelections().isEmpty());
+
+    // Editing inside or joining the token to another word removes only the affected binding.
+    select(false);
+    select(false);
+    auto cursor = editor->extraSelections().last().cursor;
+    cursor.setPosition(cursor.selectionStart() + 2);
+    cursor.insertText("x");
+    CHECK(editor->extraSelections().size() == 1);
+    cursor.setPosition(0);
+    cursor.insertText("x");
+    CHECK(editor->extraSelections().isEmpty());
+    scene.view->files()->detach();
+    editor->setPlainText("literal @docs/");
+    send->click();
+    wait();
+    CHECK(session.submissions.size() == 1 && session.submissions.first().text == "literal @docs/" &&
+          !session.submissions.first().search && !session.submissions.first().agent);
+    session.acceptance.resolve();
+    wait();
+    state.selectedId = "B";
+    session.publish();
+    CHECK(editor->toPlainText() == "留在 B");
+    scene.view->bindDirectoryReferences({});
+    (void)provider.retire();
+    (void)provider.release();
+    (void)files.retire();
+    (void)files.release();
+}
+
+struct MaterialStub final : MaterialPreviewSessionPort {
+    QVector<MaterialReference> entries;
+    QVector<MaterialReference> requests;
+    QByteArray bytes;
+    pr::Promise<void> response;
+    QVector<MaterialReference> materials(QString) const override { return entries; }
+    pr::Task<void> preview(MaterialReference ref, std::shared_ptr<QByteArray> output) override
+    {
+        requests.append(ref);
+        *output = bytes;
+        return response.task();
+    }
+};
+
+void materialPreview()
+{
+    Scene scene;
+    auto& session = *scene.sessions;
+    auto& state = session.state;
+    auto materials = std::make_shared<MaterialStub>();
+    auto provider = scene.services.stage<MaterialPreviewSessionPort>({materialPreviewSessionKey}, materials).value();
+    CHECK(provider.publish().hasValue());
+    const auto bind = [&] {
+        scene.view->bindMaterialPreviews(scene.services.find<MaterialPreviewSessionPort>({materialPreviewSessionKey}).value());
+    };
+    const auto buttons = [&] { return scene.view->findChildren<QPushButton*>("LoomAiMaterialReference"); };
+    const auto button = [&](const QString& id, const QString& side) -> QPushButton* {
+        for (auto* button : buttons()) {
+            if (button->property("runId") == "r" && button->property("materialId") == id &&
+                button->property("side") == side && button->isVisible()) return button;
+        }
+        return nullptr;
+    };
+    const auto dialog = [&] { return scene.view->findChild<QDialog*>("LoomAiReferencePreview"); };
+    const auto text = [&] { return scene.view->findChild<QPlainTextEdit*>("LoomAiReferenceText"); };
+    const auto resolve = [&] {
+        materials->response.resolve();
+        wait();
+        materials->response = pr::Promise<void>();
+    };
+    auto digest = [](const QByteArray& bytes) { return QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex(); };
+    const QByteArray approved = "<b>提交时的原文</b>\n![图](file:///blocked)";
+    MaterialReference first{"history", "A", "r", "m1", "a&b.txt", digest(approved), true};
+    MaterialReference second{"history", "A", "r", "m2", "empty.txt", digest({}), false};
+    auto foreign = first;
+    foreign.sessionId = "B";
+    materials->entries = {first, second, foreign};
+    SessionTurn turn{"r", "问题", "回答"};
+    turn.materialName = first.name;
+    turn.references = QStringList{"m1"};
+    state.turns = {turn};
+    state.selectedId = "A";
+    state.sessions = {{"A", "会话 A", "ws"}};
+    state.selectedWorkspaceId = "ws";
+    session.publish();
+    CHECK(buttons().isEmpty());
+    bind();
+    wait();
+    CHECK(buttons().size() == 3 && button("m1", "prompt") && button("m1", "answer") && button("m2", "prompt") &&
+          !button("m2", "answer") && materials->requests.isEmpty());
+    scene.editor()->setPlainText("保留草稿");
+    materials->bytes = approved;
+    button("m1", "answer")->click();
+    wait();
+    CHECK(dialog() && !text() && materials->requests.size() == 1 &&
+          materials->requests.last().materialId == first.materialId && materials->requests.last().sha256 == first.sha256);
+    resolve();
+    CHECK(text() && text()->isReadOnly() && text()->toPlainText().toUtf8() == approved);
+    CHECK(child<QLabel>(*dialog(), "LoomAiReferenceDigest")->text().contains(QString::fromLatin1(first.sha256)));
+    dialog()->reject();
+    wait();
+    scene.button("LoomAiReport")->click();
+    wait();
+    const auto report = child<QTextBrowser>(*scene.view, "LoomAiReportContent")->toPlainText();
+    CHECK(report.contains("a&b.txt · m1") && !report.contains("empty.txt") && !report.contains("提交时的原文"));
+    child<QDialog>(*scene.view, "LoomAiReportPreview")->reject();
+    wait();
+    materials->bytes = "unverified body";
+    button("m1", "prompt")->click();
+    wait();
+    resolve();
+    CHECK(!text() && child<QLabel>(*dialog(), "LoomAiReferenceStatus")->text().contains("无法核实"));
+    dialog()->reject();
+    wait();
+    materials->bytes.clear();
+    button("m2", "prompt")->click();
+    wait();
+    resolve();
+    CHECK(text() && text()->isReadOnly() && text()->toPlainText().isEmpty());
+    state.sessions[0].archived = true;
+    session.publish();
+    wait();
+    CHECK(!dialog() && scene.editor()->isReadOnly() && scene.editor()->toPlainText() == "保留草稿");
+    materials->bytes = approved;
+    button("m1", "answer")->click();
+    wait();
+    resolve();
+    CHECK(text() && text()->isReadOnly());
+    dialog()->reject();
+    wait();
+    button("m1", "prompt")->click();
+    wait();
+    materials->entries[0].sha256 = digest("different");
+    session.publish();
+    resolve();
+    CHECK(!dialog() && !text());
+    materials->entries[0] = first;
+    session.publish();
+    wait();
+    button("m1", "answer")->click();
+    wait();
+    scene.view->bindMaterialPreviews({});
+    bind();
+    resolve();
+    CHECK(!dialog() && !text());
+    button("m1", "prompt")->click();
+    wait();
+    state.selectedId = "C";
+    state.turns.clear();
+    session.publish();
+    resolve();
+    CHECK(!dialog() && !text() && buttons().isEmpty() && session.submissions.isEmpty());
+    scene.view->bindMaterialPreviews({});
+    (void)provider.retire();
+    (void)provider.release();
+}
 
 void searchSkillCompletion()
 {
@@ -1287,6 +1594,9 @@ void completions()
     port.state.agentAvailable = true;
     port.state.searchAvailable = true;
     port.publish();
+    editor->setPlainText("/search");
+    scene.button("LoomAiSend")->click();
+    wait();
     editor->insertPlainText("在此查找 @do");
     wait();
     CHECK(choices->isVisible() && choices->count() == 1);
@@ -3078,6 +3388,8 @@ int main(int argc, char** argv)
         run("retry", {retry});
         run("auto_compaction", {automaticCompaction});
         run("search_skill", {searchSkill, searchSkillCompletion});
+        run("directory_references", {directoryReferences});
+        run("material_preview", {materialPreview});
         CHECK(ran);
         return 0;
     } catch (const std::exception& e) {

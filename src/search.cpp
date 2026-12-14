@@ -59,6 +59,10 @@ void Workbench::prepareSearch()
 void Workbench::selectDirectory(QString directory, QString skill, QString generation)
 {
     if (!canSearch() || approval_) return;
+    if (!mentions_.isEmpty()) {
+        showError(tr("草稿含目录文字引用。要改为检索，请先移除引用，再选择检索范围。"));
+        return;
+    }
     if (!skill.isEmpty() && (generation.isEmpty() || generation != searchToolGeneration())) {
         showError(tr("检索工具已变化，请重新选择技能版本。"));
         return;
