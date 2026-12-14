@@ -82,6 +82,7 @@ void Workbench::clearAttachment()
     imageSourceRun_.clear();
     file_.reset();
     search_.reset();
+    searchToolGeneration_.clear();
     document_.reset();
     excerpt_.reset();
     readDraft_.reset();
@@ -104,6 +105,13 @@ void Workbench::updateAttachment()
 void Workbench::approveScope(ports::SubmitIntent intent)
 {
     const bool history = !intent.historyApproval.isEmpty();
+    const bool skill = ports::isWorkspaceSearchSkillPreset(intent.presetId);
+    const auto generation = skill ? searchToolGeneration_ : QString{};
+    if (skill && (!currentSearchSkill(intent, generation) || !routeCurrent(intent.route))) {
+        refreshModel();
+        showError(tr("模型、检索技能或工具已变化，请重新选择技能版本。"));
+        return;
+    }
     const auto compaction = intent.agent ? ports::AutoCompactionState{} : autoCompactionState(intent.route);
     const auto name = file_ ? file_->relativeFile : image_ ? image_->name : document_ ? document_->name : QString{};
     QPixmap thumbnail;
@@ -112,7 +120,13 @@ void Workbench::approveScope(ports::SubmitIntent intent)
     QStringList lines;
     if (search_) {
         const auto root = QDir::toNativeSeparators(QDir(files_->scope().root.path).filePath(search_->relativeDirectory));
-        lines << tr("允许 Agent 在「%1」内请求检索吗？检索和后续读取需逐次批准，批准后的结果将发送给下列模型。").arg(root);
+        if (skill) {
+            lines << tr("技能版本　%1").arg(presetLabel()) << tr("检索目录　%1").arg(root)
+                  << tr("仅发送本轮问题和技能指令，不附加历史或资料。每次文本检索需单独批准，"
+                        "匹配片段将发给下列模型。此技能不能读取原文件。");
+        } else {
+            lines << tr("允许 Agent 在「%1」内请求检索吗？检索和后续读取需逐次批准，批准后的结果将发送给下列模型。").arg(root);
+        }
     } else if (readDraft_) {
         lines << tr("仅发送本轮问题和「%1」中选中的原文节录（%2 字节）。其余原文和历史留在本机。")
                  .arg(readDraft_->name).arg(readDraft_->text.toUtf8().size());
@@ -130,13 +144,15 @@ void Workbench::approveScope(ports::SubmitIntent intent)
             lines << tr("包含历史时，同一服务可通过 /tokenize 计量获准的问答文字并自动压缩较早的问答。");
     }
     lines << QString{} << intent.route.model << intent.route.endpoint;
-    const auto title = history ? tr("本轮历史范围") : search_ ? tr("确认检索范围") : tr("确认发送本轮资料");
+    const auto title = skill ? tr("确认工作区检索技能") :
+        history ? tr("本轮历史范围") : search_ ? tr("确认检索范围") : tr("确认发送本轮资料");
     auto* confirm = confirmation(this, title, lines.join('\n'), history ? tr("包含历史发送") : tr("确认发送"),
                                  thumbnail, history, readDraft_ ? readDraft_->text : QString{});
     approval_ = confirm;
-    confirm->setObjectName(history ? "LoomAiHistoryConsent" : "LoomAiApproveAttachment");
+    confirm->setObjectName(skill ? "LoomAiApproveSearchSkill" : history ? "LoomAiHistoryConsent" : "LoomAiApproveAttachment");
+    if (skill) confirm->setToolTip(intent.presetId);
     connect(confirm, &QDialog::finished, this,
-            [this, confirm, history, compaction, revision = attachmentRevision_, intent = std::move(intent)](int answer) mutable {
+            [this, confirm, history, compaction, generation, revision = attachmentRevision_, intent = std::move(intent)](int answer) mutable {
         if (approval_ != confirm) return;
         approval_.clear();
         if (answer != QDialog::Accepted && !(history && answer == CurrentOnly)) return;
@@ -172,7 +188,7 @@ void Workbench::approveScope(ports::SubmitIntent intent)
             intent.document->approvedEndpoint = current.endpoint;
             intent.document->approvedModel = current.model;
         }
-        submit(std::move(intent));
+        submit(std::move(intent), generation);
     });
     confirm->open();
 }

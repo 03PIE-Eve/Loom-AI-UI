@@ -735,6 +735,40 @@ void imageInput()
     CHECK(!scene.button("LoomAiRemoveAttachment")->isVisible());
 }
 
+void goalApproval()
+{
+    Scene scene;
+    auto& port = *scene.sessions;
+    port.state.sessions = {{"A", "目标检索", "workspace"}};
+    port.state.selectedId = "A";
+    SessionTurn goal{"goal-1", "检索已选目录", {}, {}, true};
+    goal.pendingActionId = "search";
+    goal.pendingActionSummary = "查找 north 下的文字";
+    goal.events = {{"1", "审批", goal.pendingActionSummary}};
+    auto refresh = [&] {
+        port.state.turns = {goal};
+        port.publish();
+        wait();
+        return scene.button("LoomAiAllowTool")->isVisible();
+    };
+    CHECK(!goal.agent && refresh());
+    port.state.sessions.first().archived = true;
+    CHECK(!refresh());
+    port.state.sessions.first().archived = false;
+    goal.cancelled = true;
+    CHECK(!refresh());
+    goal.cancelled = false;
+    CHECK(refresh());
+    scene.button("LoomAiAllowTool")->click();
+    wait();
+    CHECK(port.decisions == 1 && port.approved && port.decisionRun == goal.runId && port.decisionId == "search");
+    goal.pendingActionId.clear();
+    CHECK(!refresh());
+    goal.running = false;
+    goal.pendingActionId = "old";
+    CHECK(!refresh());
+}
+
 void enhanced()
 {
     Scene scene;
@@ -847,6 +881,192 @@ void enhanced()
     CHECK(child<QTextBrowser>(*scene.view, "LoomAiReply")->textCursor().selectedText() == "结果");
 }
 
+struct SearchSkillStub final : WorkspaceSearchSkillSessionPort {
+    QString current = "harness:1";
+    QStringList generations;
+    QVector<SubmitIntent> submissions;
+    pr::Promise<void> acceptance;
+    QString generation() const override { return current; }
+    pr::Task<void> submitSkill(SubmitIntent intent, QString tool) override
+    {
+        submissions.append(std::move(intent));
+        generations.append(tool);
+        return acceptance.task();
+    }
+};
+
+void searchSkill()
+{
+    BrowserStub browser;
+    pr::CancellationSource lifetime;
+    Scene scene;
+    auto& session = *scene.sessions;
+    auto& state = session.state;
+    auto& route = scene.models->route;
+    const auto older = skillPresetId(workspaceSearchSkillId, "1.0.0", QString(64, 'a'), "Older skill");
+    const auto chosen = skillPresetId(workspaceSearchSkillId, "2.0.0", QString(64, 'b'), "New skill");
+    state.presets = {{older, "检索审阅"}, {chosen, "检索审阅"}};
+    state.selectedId = "A";
+    state.selectedWorkspaceId = "ws";
+    state.workspaces = {{"ws", "项目", "D:/workspace", "verified"}};
+    state.agentAvailable = state.searchAvailable = true;
+    state.historyApproval = "sensitive-history";
+    session.publish();
+    auto skill = std::make_shared<SearchSkillStub>();
+    auto provider = scene.services.stage<WorkspaceSearchSkillSessionPort>({workspaceSearchSkillSessionKey}, skill).value();
+    CHECK(provider.publish().hasValue());
+    const auto bind = [&] {
+        scene.view->bindSearchSkills(scene.services.find<WorkspaceSearchSkillSessionPort>({workspaceSearchSkillSessionKey}).value());
+    };
+    const auto menu = [&](bool select) {
+        scene.button("LoomAiMore")->click();
+        wait();
+        auto* actions = child<QMenu>(*scene.view, "LoomAiActions");
+        const auto entries = actions->findChildren<QAction*>("LoomAiWorkspaceSearchSkill");
+        if (select) {
+            CHECK(entries.size() == 2 && entries.first()->data().toString() == older);
+            auto* action = entries.last();
+            CHECK(action->data().toString() == chosen && action->text().contains("loom.workspace-search-review@2.0.0"));
+            CHECK(action->isEnabled());
+            action->trigger();
+        }
+        actions->close();
+        wait();
+        return entries.size();
+    };
+    auto* editor = scene.editor();
+    auto* send = scene.button("LoomAiSend");
+    const auto command = [&](const QString& input) {
+        editor->setPlainText(input);
+        send->click();
+        wait();
+    };
+    const auto consent = [&] { return scene.view->findChild<QDialog*>("LoomAiApproveSearchSkill"); };
+    const auto startReview = [&] {
+        command("查找项目中的版本号");
+        CHECK(consent() && consent()->isVisible() && consent()->toolTip() == chosen);
+        CHECK(!scene.view->findChild<QDialog*>("LoomAiHistoryConsent"));
+    };
+    const auto accept = [&] {
+        scene.button("LoomAiApprove")->click();
+        wait();
+        CHECK(!consent());
+    };
+
+    CHECK(menu(false) == 0);
+    bind();
+    CHECK(menu(false) == 0); // Files has not mounted.
+    scene.view->files()->mount(browser, lifetime.token());
+    scene.view->resize(425, 486);
+    scene.button("LoomAiFiles")->click();
+    wait();
+    browser.callbacks.directorySelected(browser.scope.revision, "subdir");
+    scene.button("LoomAiSearchInDirectory")->click();
+    wait();
+    scene.view->bindSearchSkills({});
+    CHECK(menu(false) == 0);
+    command("/loom.workspace-search-review@2.0.0");
+    CHECK(session.submissions.isEmpty() && !consent() && editor->toPlainText().startsWith("/"));
+    bind();
+    skill->current.clear();
+    CHECK(menu(false) == 0);
+    skill->current = "harness:1";
+    command("/loom.workspace-search-review");
+    CHECK(child<QLabel>(*scene.view, "LoomAiError")->text().contains("多项同名"));
+    CHECK(menu(true) == 2);
+    startReview();
+    const auto text = child<QLabel>(*consent(), "LoomAiConfirmMessage")->text();
+    CHECK(text.contains("loom.workspace-search-review@2.0.0") && text.contains("subdir") &&
+          text.contains("仅发送本轮") && text.contains("单独批准") && text.contains("不能读取原文件") &&
+          text.contains(route.model) && text.contains(route.endpoint));
+    scene.button("LoomAiReject")->click();
+    wait();
+    CHECK(editor->toPlainText() == "查找项目中的版本号" && skill->submissions.isEmpty());
+
+    startReview();
+    ++route.revision;
+    accept();
+    CHECK(skill->submissions.isEmpty());
+    startReview();
+    skill->current = "harness:2";
+    accept();
+    CHECK(skill->submissions.isEmpty() && editor->toPlainText() == "查找项目中的版本号");
+    command("/loom.workspace-search-review@2.0.0");
+    CHECK(editor->toPlainText().isEmpty());
+    startReview();
+    scene.view->bindSearchSkills({});
+    bind();
+    wait();
+    CHECK(!consent() && !send->isEnabled() && skill->submissions.isEmpty());
+    menu(true);
+    startReview();
+    state.presets.removeLast();
+    session.publish();
+    wait();
+    CHECK(!consent() && !send->isEnabled());
+    state.presets.append({chosen, "检索审阅"});
+    session.publish();
+    CHECK(!send->isEnabled());
+    menu(true);
+    startReview();
+    scene.view->hide();
+    wait();
+    CHECK(!consent());
+    scene.view->show();
+    wait();
+    startReview();
+    accept();
+    send->click();
+    wait();
+    CHECK(skill->submissions.size() == 1 && skill->generations.first() == "harness:2");
+    CHECK(session.submissions.isEmpty() && editor->isReadOnly());
+    const auto intent = skill->submissions.first();
+    CHECK(intent.sessionId == "A" && intent.workspaceId == "ws" && intent.presetId == chosen && intent.agent &&
+          intent.currentOnly && intent.historyApproval.isEmpty() && !intent.file && !intent.image && !intent.document &&
+          !intent.submissionId.isEmpty() && intent.text == "查找项目中的版本号" && intent.route.revision == route.revision &&
+          intent.search && intent.search->workspaceId == "ws" && intent.search->rootIdentity == "verified" &&
+          intent.search->relativeDirectory == "subdir");
+    skill->acceptance.reject(pr::makeError(pr::ErrorCode::ConfigConflict, "拒绝旧技能"));
+    wait();
+    CHECK(editor->toPlainText() == intent.text && send->isEnabled());
+    skill->acceptance = pr::Promise<void>();
+    startReview();
+    accept();
+    CHECK(skill->submissions.size() == 2 && skill->submissions.last().submissionId != intent.submissionId);
+    skill->acceptance.resolve();
+    wait();
+    CHECK(editor->toPlainText().isEmpty() && !scene.button("LoomAiRemoveAttachment")->isVisible());
+
+    SessionTurn pending{"search-skill", intent.text, {}};
+    pending.agent = pending.running = true;
+    pending.presetId = chosen;
+    pending.pendingActionId = "literal";
+    pending.pendingActionSummary = "检索 subdir";
+    state.turns = {pending};
+    session.publish();
+    wait();
+    scene.button("LoomAiAllowTool")->click();
+    wait();
+    CHECK(session.decisions == 1 && session.approved && session.decisionRun == "search-skill" && session.decisionId == "literal");
+    state.turns.clear();
+    session.publish();
+    menu(true);
+    startReview();
+    state.workspaces[0].rootIdentity = "replaced";
+    session.publish();
+    wait();
+    CHECK(!consent() && !send->isEnabled() && editor->toPlainText() == intent.text);
+    menu(true);
+    startReview();
+    state.selectedId = "B";
+    session.publish();
+    wait();
+    CHECK(!consent() && skill->submissions.size() == 2 && session.submissions.isEmpty());
+    scene.view->bindSearchSkills({});
+    (void)provider.retire();
+    (void)provider.release();
+}
+
 void search()
 {
     Scene scene;
@@ -954,6 +1174,87 @@ struct DirectoryStub final : WorkspaceFilesPort {
         return pr::completedTask();
     }
 };
+
+void searchSkillCompletion()
+{
+    BrowserStub browser;
+    pr::CancellationSource lifetime;
+    Scene scene;
+    auto& session = *scene.sessions;
+    auto& state = session.state;
+    auto skill = std::make_shared<SearchSkillStub>();
+    auto directories = std::make_shared<DirectoryStub>();
+    auto provider = scene.services.stage<WorkspaceSearchSkillSessionPort>({workspaceSearchSkillSessionKey}, skill).value();
+    auto listing = scene.services.stage<WorkspaceFilesPort>({workspaceFilesKey}, directories).value();
+    CHECK(provider.publish().hasValue() && listing.publish().hasValue());
+    scene.view->bindSearchSkills(scene.services.find<WorkspaceSearchSkillSessionPort>({workspaceSearchSkillSessionKey}).value());
+    scene.view->files()->mount(browser, lifetime.token(), scene.services.find<WorkspaceFilesPort>({workspaceFilesKey}).value());
+    state.agentAvailable = state.searchAvailable = true;
+    state.selectedWorkspaceId = "ws";
+    state.workspaces = {{"ws", "项目", "D:/workspace", "verified"}};
+    const auto revision = skillPresetId(workspaceSearchSkillId, "1.2.3", QString(64, 'b'), "Exact revision");
+    state.presets = {{revision, "检索审阅"}};
+    session.publish();
+    scene.view->activateWindow();
+    auto* editor = scene.editor();
+    editor->setFocus();
+    wait();
+    editor->insertPlainText("/loom.workspace-search-review@1.2");
+    wait();
+    auto* choices = child<QListWidget>(*scene.view, "LoomAiComposerMenu");
+    CHECK(choices->isVisible() && choices->count() == 1 && choices->item(0)->data(Qt::UserRole) == "preset:" + revision);
+    QTest::keyClick(editor, Qt::Key_Return);
+    wait();
+    CHECK(editor->toPlainText().isEmpty() && scene.button("LoomAiMode")->toolTip().contains("@1.2.3"));
+    editor->insertPlainText("检索 @do");
+    wait();
+    CHECK(choices->isVisible() && choices->currentItem()->text() == "docs/");
+    QTest::keyClick(editor, Qt::Key_Return);
+    wait();
+    CHECK(editor->toPlainText().trimmed() == "检索");
+    scene.button("LoomAiSend")->click();
+    wait();
+    auto* consent = child<QDialog>(*scene.view, "LoomAiApproveSearchSkill");
+    CHECK(child<QLabel>(*consent, "LoomAiConfirmMessage")->text().contains("docs"));
+    // Identical displayed version, new executable revision. The old approval must not be reusable.
+    state.presets[0].id = skillPresetId(workspaceSearchSkillId, "1.2.3", QString(64, 'c'), "New revision");
+    session.publish();
+    wait();
+    CHECK(!scene.view->findChild<QDialog*>("LoomAiApproveSearchSkill") && !scene.button("LoomAiSend")->isEnabled());
+    CHECK(skill->submissions.isEmpty() && session.submissions.isEmpty());
+    scene.button("LoomAiRemoveAttachment")->click();
+    editor->setPlainText("/loom.workspace-search-review");
+    scene.button("LoomAiSend")->click();
+    wait();
+    CHECK(scene.button("LoomAiMode")->toolTip().contains("@1.2.3"));
+    editor->setPlainText("新会话检索");
+    scene.button("LoomAiSend")->click();
+    wait();
+    scene.button("LoomAiApprove")->click();
+    wait();
+    CHECK(skill->submissions.size() == 1 && skill->submissions.first().sessionId.isEmpty() &&
+          skill->submissions.first().presetId == state.presets[0].id && skill->submissions.first().search &&
+          skill->submissions.first().search->relativeDirectory.isEmpty());
+    skill->acceptance.resolve();
+    wait();
+    scene.view->bindSearchSkills({});
+    editor->setPlainText("/search");
+    scene.button("LoomAiSend")->click();
+    editor->setPlainText("普通检索");
+    scene.button("LoomAiSend")->click();
+    wait();
+    CHECK(child<QDialog>(*scene.view, "LoomAiApproveAttachment")->isVisible());
+    scene.button("LoomAiApprove")->click();
+    wait();
+    CHECK(session.submissions.size() == 1 && session.submissions.first().search && session.submissions.first().presetId.isEmpty());
+    session.acceptance.resolve();
+    wait();
+    scene.view->files()->detach();
+    (void)provider.retire();
+    (void)provider.release();
+    (void)listing.retire();
+    (void)listing.release();
+}
 
 void completions()
 {
@@ -2768,7 +3069,7 @@ int main(int argc, char** argv)
         run("session_history", {catalog, summaries, persistence, detailViews, automaticTitles});
         run("materials", {browser, imageInput, documents});
         run("history_consent", {historyConsent});
-        run("agent", {enhanced, search, completions, presets});
+        run("agent", {enhanced, goalApproval, search, completions, presets});
         run("workflows", {workflows, goals});
         run("reminders", {reminders});
         run("schedules", {schedules});
@@ -2776,6 +3077,7 @@ int main(int argc, char** argv)
         run("plan_review", {planReview});
         run("retry", {retry});
         run("auto_compaction", {automaticCompaction});
+        run("search_skill", {searchSkill, searchSkillCompletion});
         CHECK(ran);
         return 0;
     } catch (const std::exception& e) {

@@ -12,6 +12,7 @@
 #include <loom_ai/schedule_session.hpp>
 #include <loom_ai/title_session.hpp>
 #include <loom_ai/workflow_session.hpp>
+#include <loom_ai/workspace_search_skill_session.hpp>
 #include "history_excerpt.hpp"
 #include <QHash>
 #include <QPointer>
@@ -46,6 +47,7 @@ using Schedules = std::optional<pr::ServiceRef<ports::ScheduleSessionPort>>;
 using ReadArtifacts = std::optional<pr::ServiceRef<ports::ReadArtifactSessionPort>>;
 using PlanReviews = std::optional<pr::ServiceRef<ports::PlanReviewSessionPort>>;
 using Retries = std::optional<pr::ServiceRef<ports::RetrySessionPort>>;
+using SearchSkills = std::optional<pr::ServiceRef<ports::WorkspaceSearchSkillSessionPort>>;
 using Scheduler = std::shared_ptr<pr::IScheduler>;
 
 class Sidebar;
@@ -75,6 +77,7 @@ public:
     void bindReadArtifacts(ReadArtifacts source);
     void bindPlanReviews(PlanReviews source);
     void bindRetries(Retries source);
+    void bindSearchSkills(SearchSkills source);
 
 protected:
     void resizeEvent(QResizeEvent*) override;
@@ -101,7 +104,7 @@ private:
     void showError(const QString& reason);
     void send();
     QString draftKey() const;
-    void submit(ports::SubmitIntent intent);
+    void submit(ports::SubmitIntent intent, QString generation = {});
     struct RetryPreview {
         ports::RetryOffer offer;
         QString prompt;
@@ -139,8 +142,11 @@ private:
     bool readDraftValid() const;
     bool mayRetain(const QString& run, const QString& action) const;
     bool canSearch() const;
+    QString searchToolGeneration() const;
+    bool currentSearchSkill(const ports::SubmitIntent& intent, const QString& generation) const;
+    static QString displayPreset(const ports::AgentPreset& preset);
     void prepareSearch();
-    void selectDirectory(const QString& directory);
+    void selectDirectory(QString directory, QString skill = {}, QString generation = {});
     void openSearch(const QString& run);
     void displaySearch(const ports::WorkspaceSearchArtifact* artifact);
     void invalidateSearch();
@@ -237,6 +243,8 @@ private:
     std::optional<ports::SessionFile> file_;
     std::optional<ports::SessionImage> image_;
     std::optional<ports::SessionSearch> search_;
+    SearchSkills searchSkills_;
+    QString searchToolGeneration_;
     std::optional<ports::SessionDocument> document_;
     std::optional<HistoryExcerpt> excerpt_;
     QVector<ports::AgentPreset> presets_;

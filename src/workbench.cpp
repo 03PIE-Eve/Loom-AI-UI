@@ -190,7 +190,10 @@ void Workbench::buildComposer()
     attachment_->setFixedHeight(28);
     attachment_->setCursor(Qt::PointingHandCursor);
     attachment_->hide();
-    connect(attachment_, &QPushButton::clicked, this, &Workbench::clearAttachment);
+    connect(attachment_, &QPushButton::clicked, this, [this] {
+        if (ports::isWorkspaceSearchSkillPreset(preset_)) setAgent(true);
+        clearAttachment();
+    });
     stack->addWidget(attachment_);
     editor_ = new Editor(composer_, [this] { send(); });
     installCompletions(stack);
@@ -234,12 +237,18 @@ void Workbench::buildComposer()
             presets->addAction(tr("默认 Agent"), this, [this] { choosePreset({}); });
             for (const auto& item : presets_) {
                 if (item.id == "plan-review" && !reviewAvailable_) continue;
-                auto* action = presets->addAction(QString(item.label).replace("&", "&&"), this, [this, id = item.id] {
+                const bool skill = ports::isWorkspaceSearchSkillPreset(item.id);
+                if (skill && searchToolGeneration().isEmpty()) continue;
+                auto* action = presets->addAction(displayPreset(item).replace("&", "&&"), this, [this, id = item.id] {
                     choosePreset(id);
                 });
+                if (skill) {
+                    action->setObjectName("LoomAiWorkspaceSearchSkill");
+                    action->setToolTip(item.id);
+                }
                 action->setData(item.id);
                 action->setEnabled((item.id == "material-workflow" || (!file_ && !document_)) &&
-                                   !image_ && !readDraft_ && !search_ && !submitting_ && !archived_);
+                                   !image_ && !readDraft_ && (skill || !search_) && !submitting_ && !archived_);
                 action->setCheckable(true);
                 action->setChecked(preset_ == item.id);
             }
@@ -306,7 +315,7 @@ void Workbench::showEvent(QShowEvent* event)
 void Workbench::hideEvent(QHideEvent* event)
 {
     invalidateAutoCompaction();
-    if (retryApproval_ && approval_) approval_->reject();
+    if (approval_ && (retryApproval_ || ports::isWorkspaceSearchSkillPreset(preset_))) approval_->reject();
     QWidget::hideEvent(event);
 }
 
@@ -530,6 +539,12 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
         if (agent_ && !agentAvailable_ && approval_) approval_->reject();
     }
     files_->render(snapshot);
+    if (ports::isWorkspaceSearchSkillPreset(preset_) && !searchToolGeneration_.isEmpty() && !submitting_ &&
+        (presetLabel().isEmpty() || searchToolGeneration() != searchToolGeneration_)) {
+        searchToolGeneration_.clear();
+        if (approval_) approval_->reject();
+        showError(tr("检索技能或工具已变化，请重新选择技能版本。"));
+    }
     sidebar_->render(snapshot);
     transcript_->display(selected_, snapshot.turns, archived_);
     updateResources();
@@ -591,6 +606,7 @@ void Workbench::setAgent(bool enabled)
     if (submitting_ || approval_ || (enabled && (!agentAvailable_ || image_ || readDraft_))) return;
     if (!enabled && search_) clearAttachment();
     preset_.clear();
+    searchToolGeneration_.clear();
     agent_ = enabled;
     showError({});
     updateActions();
@@ -599,8 +615,9 @@ void Workbench::setAgent(bool enabled)
 
 void Workbench::decide(QString run, QString action, bool allow, bool retain)
 {
+    if (archived_) return;
     for (const auto& turn : turns_) {
-        if (turn.runId != run || turn.pendingActionId != action || !turn.running || !turn.agent) continue;
+        if (turn.runId != run || turn.pendingActionId != action || !hasLiveApproval(turn)) continue;
         if (retain && (!allow || !mayRetain(run, action))) {
             showError(tr("保留原文的条件已变化，请重新核对本次审批。"));
             updateReadArtifacts();
@@ -641,24 +658,33 @@ void Workbench::send()
     else submit(std::move(intent));
 }
 
-void Workbench::submit(ports::SubmitIntent intent)
+void Workbench::submit(ports::SubmitIntent intent, QString generation)
 {
     if (readDraft_ && !readDraftValid()) { invalidateReadArtifact(); return; }
+    const bool skill = ports::isWorkspaceSearchSkillPreset(intent.presetId);
+    if (skill && !currentSearchSkill(intent, generation)) {
+        showError(tr("检索技能、工具或目录已变化，请重新选择技能版本。"));
+        return;
+    }
     const auto origin = draftKey();
     submitting_ = true;
     showError({});
     updateActions();
     const bool read = readDraft_.has_value();
-    const auto task = read ?
+    const auto task = skill ?
+        searchSkills_->invoke([intent, generation](ports::WorkspaceSearchSkillSessionPort& port) {
+            return port.submitSkill(intent, generation);
+        }) : read ?
         readArtifacts_->invoke([intent, selection = readDraft_->selection](ports::ReadArtifactSessionPort& port) {
             return port.submitReadExcerpt(intent, selection);
         }) : sessions_.invoke([intent](ports::SessionPort& port) { return port.submit(intent); });
-    task.thenOn(scheduler_, [view = QPointer<Workbench>(this), origin, read](const pr::Result<void>& result) {
+    task.thenOn(scheduler_, [view = QPointer<Workbench>(this), origin, read, skill](const pr::Result<void>& result) {
             if (!view) return;
             view->submitting_ = false;
             if (read && view->draftKey() == origin && view->readDraft_) view->clearAttachment();
             if (!result.hasValue()) view->showError(QString::fromStdString(result.error().message));
             else {
+                if (skill && ports::isWorkspaceSearchSkillPreset(view->preset_)) view->setAgent(true);
                 view->drafts_.remove(origin);
                 if (view->draftKey() == origin) {
                     view->editor_->clear();
