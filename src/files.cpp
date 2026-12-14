@@ -141,7 +141,7 @@ void Files::reveal(const ports::WorkspaceBrowserTarget& target, const QString& q
 void Files::requestDirectories(quint64 epoch, const QString& directory)
 {
     cancelDirectories();
-    if (!directories_ || !owner_->canSearch()) return;
+    if (!directories_ || !owner_->canCompleteDirectory()) return;
     listing_ = pr::CancellationSource();
     const auto token = listing_.token();
     const auto result = std::make_shared<ports::WorkspaceListing>();
@@ -149,7 +149,7 @@ void Files::requestDirectories(quint64 epoch, const QString& directory)
         return provider.list(root, directory, token, result);
     }).thenOn(owner_->scheduler_, [view = QPointer<Files>(this), epoch, directory, token, result,
                                    revision = scope_.revision](const pr::Result<void>& outcome) {
-        if (!view || token.isCancellationRequested() || !view->owner_->canSearch() ||
+        if (!view || token.isCancellationRequested() || !view->owner_->canCompleteDirectory() ||
             revision != view->scope_.revision) return;
         QStringList paths;
         if (outcome.hasValue()) {

@@ -105,6 +105,8 @@ public:
         material = caption(this, {});
         material->setWordWrap(true);
         stack->addWidget(material);
+        attached = new QVBoxLayout;
+        stack->addLayout(attached);
         auto* header = new QHBoxLayout;
         header->setSpacing(3);
         author = caption(this, {});
@@ -170,6 +172,8 @@ public:
         stack->addWidget(reply);
         plan = new QVBoxLayout;
         stack->addLayout(plan);
+        cited = new QVBoxLayout;
+        stack->addLayout(cited);
         planAction = [log, runId = run](const QString& step, bool value) { log->step_(runId, step, value); };
         search = new QPushButton(tr("查看工作区检索结果"), this);
         search->setObjectName("LoomAiSearchResults");
@@ -216,7 +220,15 @@ public:
         connect(copy, &QPushButton::clicked, this, [this] { QApplication::clipboard()->setText(raw); });
         connect(report, &QPushButton::clicked, this, [this] {
             if (!complete || raw.isEmpty() || preview) return;
-            preview = new Report(this, raw, references);
+            auto names = references;
+            for (auto& id : names) {
+                for (const auto& entry : sources) {
+                    if (!activeCitations.contains(id) || entry.materialId != id) continue;
+                    id = entry.name + " · " + id;
+                    break;
+                }
+            }
+            preview = new Report(this, raw, names);
             preview->open();
         });
         refresh(turn);
@@ -230,7 +242,8 @@ public:
         }
         author->setText(turn.agent ? tr("Agent") : tr("助手"));
         material->setText(tr("本轮资料 · %1").arg(turn.materialName));
-        material->setVisible(!turn.materialName.isEmpty());
+        hasAttachment = !turn.materialName.isEmpty();
+        material->setVisible(sources.isEmpty() && hasAttachment);
         QStringList timeline;
         QVector<loom_ai::ports::SessionEvent> steps;
         for (const auto& event : turn.events) {
@@ -297,6 +310,47 @@ public:
         status->setVisible(!message.isEmpty() && action.isEmpty());
     }
 
+    void setMaterials(QVector<Material> items, const std::function<void(Material)>& open)
+    {
+        QStringList citations;
+        for (const auto& item : items)
+            if (item.cited && complete && references.contains(item.materialId)) citations.append(item.materialId);
+        if (activeCitations == citations &&
+            std::equal(items.cbegin(), items.cend(), sources.cbegin(), sources.cend(), sameMaterial)) return;
+        activeCitations = std::move(citations);
+        if (preview) preview->reject();
+        for (auto* group : {attached, cited}) {
+            while (auto* item = group->takeAt(0)) {
+                delete item->widget();
+                delete item;
+            }
+        }
+        sources = std::move(items);
+        material->setVisible(sources.isEmpty() && hasAttachment);
+        for (const auto& entry : sources) {
+            const auto add = [&](QVBoxLayout* group, const QString& side, const QString& label) {
+                auto* button = new QPushButton(this);
+                button->setObjectName("LoomAiMaterialReference");
+                button->setProperty("inlineAction", true);
+                button->setProperty("runId", entry.runId);
+                button->setProperty("materialId", entry.materialId);
+                button->setProperty("side", side);
+                button->setText(button->fontMetrics().elidedText(label, Qt::ElideMiddle, 260).replace("&", "&&"));
+                button->setAccessibleName(label);
+                button->setToolTip((label + " · " + entry.materialId).toHtmlEscaped());
+                button->setCursor(Qt::PointingHandCursor);
+                connect(button, &QPushButton::clicked, this, [entry, open] { open(entry); });
+                group->addWidget(button, 0, Qt::AlignLeft);
+            };
+            add(attached, "prompt", tr("本轮资料 · %1").arg(entry.name));
+            if (activeCitations.contains(entry.materialId)) add(cited, "answer", tr("引用资料 · %1").arg(entry.name));
+        }
+    }
+
+    QVBoxLayout *attached, *cited;
+    QVector<Material> sources;
+    QStringList activeCitations;
+    bool hasAttachment = false;
     QString run, raw, action;
     QString approvalSummary, approvalModel, approvalEndpoint;
     QPushButton* pressedDecision = nullptr;
@@ -346,6 +400,13 @@ Transcript::Transcript(QWidget* owner, std::function<void(QString, QString)> bra
 void Transcript::updateRetries(const QSet<QString>& runs)
 {
     for (auto* row : rows_) row->retry->setVisible(runs.contains(row->run));
+}
+
+void Transcript::updateMaterials(const QVector<Material>& items, std::function<void(Material)> preview)
+{
+    QHash<QString, QVector<Material>> byRun;
+    for (const auto& item : items) byRun[item.runId].append(item);
+    for (auto* row : rows_) row->setMaterials(byRun.value(row->run), preview);
 }
 
 void Transcript::updateResources(const QHash<QString, QString>& types)

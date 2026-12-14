@@ -74,16 +74,7 @@ void Workbench::installCompletions(QVBoxLayout* stack)
         [this](quint64 epoch, const QString& directory) { files_->requestDirectories(epoch, directory); },
         [this] { files_->cancelDirectories(); },
         [this](int start, const QString& directory, const QString& mention) {
-            if (!canSearch() || editor_->toPlainText().mid(start, mention.size()) != mention) return;
-            // Transfer the local selection to the explicit scope chip. Do not leak the path into the prompt.
-            auto cursor = editor_->textCursor();
-            cursor.setPosition(start);
-            cursor.setPosition(start + mention.size(), QTextCursor::KeepAnchor);
-            cursor.removeSelectedText();
-            editor_->setTextCursor(cursor);
-            if (ports::isWorkspaceSearchSkillPreset(preset_))
-                selectDirectory(directory, preset_, searchToolGeneration_);
-            else selectDirectory(directory);
+            chooseDirectory(start, directory, mention);
         });
     stack->addWidget(completions_);
 }

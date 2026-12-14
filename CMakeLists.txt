@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LoomAiUi VERSION 0.8.0 LANGUAGES CXX)
+project(LoomAiUi VERSION 0.9.0 LANGUAGES CXX)
 if(MSVC AND PLUGIN_RUNTIME_MSVC_SHOWINCLUDES_PREFIX)
     set(CMAKE_CL_SHOWINCLUDES_PREFIX "${PLUGIN_RUNTIME_MSVC_SHOWINCLUDES_PREFIX}")
 endif()
@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(PluginRuntime 0.4.0 EXACT CONFIG REQUIRED COMPONENTS QtUiPluginSdk)
-find_package(LoomAiContracts 2.7.0 CONFIG REQUIRED)
+find_package(LoomAiContracts 2.8.0 CONFIG REQUIRED)
 find_package(Qt5 5.15.2 EXACT CONFIG REQUIRED COMPONENTS Widgets)
 add_compile_options("$<$<CXX_COMPILER_ID:MSVC>:/utf-8>" "$<$<CXX_COMPILER_ID:MSVC>:/permissive->")
 
@@ -16,6 +16,7 @@ add_library(loom_conversation STATIC
     src/summary.cpp src/files.cpp src/attachments.cpp src/session_catalog_projection.cpp
     src/local_markdown_browser.cpp src/report.cpp src/report_pdf.cpp
     src/search.cpp src/workspace_search_view.cpp src/composer_menu.cpp src/commands.cpp
+    src/directory_references.cpp src/material_preview.cpp
     src/plan_checklist.cpp src/user_question_card.cpp src/questions.cpp src/documents.cpp
     src/catalog_order.cpp src/catalog_settings.cpp src/conversation_diagnostics_dialog.cpp
     src/history_search.cpp src/retry.cpp
@@ -41,7 +42,7 @@ if(BUILD_TESTING)
     set_tests_properties(ui.history_search PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 25)
     add_executable(loom_ai_ui_tests tests/conversation.cpp)
     target_link_libraries(loom_ai_ui_tests PRIVATE loom_conversation Qt5::Test)
-    foreach(group IN ITEMS start_conversation session_history materials history_consent agent workflows reminders schedules read_artifacts plan_review retry auto_compaction search_skill)
+    foreach(group IN ITEMS start_conversation session_history materials history_consent agent workflows reminders schedules read_artifacts plan_review retry auto_compaction search_skill directory_references material_preview)
         add_test(NAME ui.${group} COMMAND loom_ai_ui_tests ${group})
         set_tests_properties(ui.${group} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 25)
     endforeach()

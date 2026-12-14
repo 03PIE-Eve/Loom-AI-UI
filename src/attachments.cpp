@@ -70,6 +70,7 @@ void Workbench::attachFile(const ports::WorkspaceBrowserScope& scope, const QStr
 
 void Workbench::invalidateFile()
 {
+    invalidateDirectories();
     invalidateSearch();
     if (file_ || search_) clearAttachment();
 }

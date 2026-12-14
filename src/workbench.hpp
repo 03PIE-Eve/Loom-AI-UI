@@ -2,6 +2,8 @@
 
 #include <loom_ai/compaction.hpp>
 #include <loom_ai/auto_compaction.hpp>
+#include <loom_ai/directory_reference_session.hpp>
+#include <loom_ai/material_preview_session.hpp>
 #include <loom_ai/model_catalog.hpp>
 #include <loom_ai/goal_session.hpp>
 #include <loom_ai/history_search_session.hpp>
@@ -48,6 +50,8 @@ using ReadArtifacts = std::optional<pr::ServiceRef<ports::ReadArtifactSessionPor
 using PlanReviews = std::optional<pr::ServiceRef<ports::PlanReviewSessionPort>>;
 using Retries = std::optional<pr::ServiceRef<ports::RetrySessionPort>>;
 using SearchSkills = std::optional<pr::ServiceRef<ports::WorkspaceSearchSkillSessionPort>>;
+using DirectoryReferences = std::optional<pr::ServiceRef<ports::DirectoryReferenceSessionPort>>;
+using MaterialPreviews = std::optional<pr::ServiceRef<ports::MaterialPreviewSessionPort>>;
 using Scheduler = std::shared_ptr<pr::IScheduler>;
 
 class Sidebar;
@@ -78,6 +82,8 @@ public:
     void bindPlanReviews(PlanReviews source);
     void bindRetries(Retries source);
     void bindSearchSkills(SearchSkills source);
+    void bindDirectoryReferences(DirectoryReferences source);
+    void bindMaterialPreviews(MaterialPreviews source);
 
 protected:
     void resizeEvent(QResizeEvent*) override;
@@ -142,6 +148,17 @@ private:
     bool readDraftValid() const;
     bool mayRetain(const QString& run, const QString& action) const;
     bool canSearch() const;
+    bool canCompleteDirectory() const;
+    void installDirectoryTracking();
+    void chooseDirectory(int start, const QString& directory, const QString& text);
+    void highlightDirectories();
+    void invalidateDirectories();
+    QVector<ports::DirectoryReference> submittedDirectories() const;
+    bool validateDirectories();
+    void updateMaterials();
+    void previewMaterial(ports::MaterialReference);
+    void closeMaterialPreview();
+    bool currentMaterial(const ports::MaterialReference&) const;
     QString searchToolGeneration() const;
     bool currentSearchSkill(const ports::SubmitIntent& intent, const QString& generation) const;
     static QString displayPreset(const ports::AgentPreset& preset);
@@ -260,7 +277,15 @@ private:
     ports::ModelRoute route_;
     std::optional<quint64> revision_;
     QString selected_, workspace_, activeRun_;
-    QHash<QString, QString> drafts_;
+    struct Mention { int start; QString text; ports::DirectoryReference reference; };
+    struct Draft { QString text; QVector<Mention> mentions; };
+    QHash<QString, Draft> drafts_;
+    QVector<Mention> mentions_;
+    DirectoryReferences directoryReferences_;
+    std::optional<pr::CancellationSource> pendingDirectory_;
+    MaterialPreviews materialPreviews_;
+    std::optional<ports::MaterialReference> materialSource_;
+    QPointer<QDialog> materialDialog_;
     bool archived_ = false, submitting_ = false, stopping_ = false;
     bool agentAvailable_ = false, agent_ = false, searchAvailable_ = false;
     bool entered_ = false, open_ = false;

@@ -1,5 +1,5 @@
 #pragma once
-#include <loom_ai/session.hpp>
+#include <loom_ai/material_preview_session.hpp>
 #include <QScrollArea>
 #include <QHash>
 #include <QPointer>
@@ -8,6 +8,12 @@
 class QVBoxLayout;
 
 namespace loom::chat {
+inline bool sameMaterial(const loom_ai::ports::MaterialReference& a, const loom_ai::ports::MaterialReference& b)
+{
+    return a.historyId == b.historyId && a.sessionId == b.sessionId && a.runId == b.runId &&
+           a.materialId == b.materialId && a.name == b.name && a.sha256 == b.sha256 && a.cited == b.cited;
+}
+
 // Goal rounds and regular Agent turns both receive live actions from Session.
 inline bool hasLiveApproval(const loom_ai::ports::SessionTurn& turn)
 {
@@ -28,6 +34,8 @@ public:
     void navigate(const QString& query);
     void retryDecision(const QString& runId, const QString& actionId);
     void updateResources(const QHash<QString, QString>& types);
+    using Material = loom_ai::ports::MaterialReference;
+    void updateMaterials(const QVector<Material>& items, std::function<void(Material)> preview);
     void updateRetries(const QSet<QString>& runs);
     void updateReadArtifacts(const QHash<QString, QString>& pending, const QStringList& artifacts);
     QVBoxLayout* planArea(const QString& run) const;
