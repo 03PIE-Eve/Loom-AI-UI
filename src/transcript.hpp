@@ -8,6 +8,13 @@
 class QVBoxLayout;
 
 namespace loom::chat {
+// Goal rounds and regular Agent turns both receive live actions from Session.
+inline bool hasLiveApproval(const loom_ai::ports::SessionTurn& turn)
+{
+    return turn.running && !turn.cancelled && turn.error.isEmpty() && !turn.runId.isEmpty() &&
+           !turn.pendingActionId.isEmpty() && !turn.pendingActionSummary.trimmed().isEmpty();
+}
+
 class Transcript final : public QScrollArea {
 public:
     using Decision = std::function<void(QString, QString, bool)>;

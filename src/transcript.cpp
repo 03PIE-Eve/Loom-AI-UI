@@ -251,8 +251,7 @@ public:
         activity->setVisible(!timeline.isEmpty());
         events->setVisible(!timeline.isEmpty() && activity->isChecked());
         events->setText(timeline.join('\n'));
-        const auto next = turn.running && !turn.cancelled && turn.error.isEmpty() && turn.agent && !turn.pendingActionSummary.trimmed().isEmpty()
-            ? turn.pendingActionId : QString{};
+        const auto next = hasLiveApproval(turn) ? turn.pendingActionId : QString{};
         // A progress update can replace the request between press and release.
         // Discard that gesture even if the previous request later reappears.
         if (next != action || approvalSummary != turn.pendingActionSummary ||
@@ -422,8 +421,12 @@ void Transcript::display(const QString& id, const QVector<loom_ai::ports::Sessio
         rows_.append(row);
         layout_->insertWidget(i, row);
     }
-    if (archived)
-        for (auto* row : rows_) if (row->checklist) row->checklist->setEnabled(false);
+    if (archived) {
+        for (auto* row : rows_) {
+            row->approval->hide();
+            if (row->checklist) row->checklist->setEnabled(false);
+        }
+    }
     if (changed) restore(positions_.value(id, -1));
     else if (following_) restore(-1);
 }

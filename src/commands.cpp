@@ -6,7 +6,7 @@
 #include <QPlainTextEdit>
 #include <QDialog>
 #include <QVBoxLayout>
-#include <loom_ai/skills.hpp>
+#include <loom_ai/skill_routing.hpp>
 #include <QSet>
 #include <algorithm>
 
@@ -19,6 +19,7 @@ QString commandName(const QString& id)
 {
     if (id == "user-question") return "ask";
     if (!ports::isSkillPreset(id)) return id;
+    if (ports::isWorkspaceSearchSkillPreset(id)) return ports::skillRouteName(id);
     const auto skill = ports::skillCommandName(id);
     return builtins.contains(skill.toLower()) || skill == "ask" || skill.toLower() == "plan-review" ? QString{} : skill;
 }
@@ -45,9 +46,11 @@ void Workbench::installCompletions(QVBoxLayout* stack)
             if (files_->available()) options.append({"files", tr("/files　浏览工作区文件")});
             if (route_.imageInputEnabled && !agent_) options.append({"image", tr("/image　添加本地图片…")});
             if (acceptsAttachment()) options.append({"attach", tr("/attach　添加本地文档…")});
-            if (agentAvailable_ && !image_ && !readDraft_ && !search_) {
+            if (agentAvailable_ && !image_ && !readDraft_) {
                 for (const auto& preset : presets_) {
                     if (preset.id == "plan-review" && !reviewAvailable_) continue;
+                    const bool skill = ports::isWorkspaceSearchSkillPreset(preset.id);
+                    if (skill ? searchToolGeneration().isEmpty() : search_.has_value()) continue;
                     if ((file_ || document_) && preset.id != "material-workflow") continue;
                     const auto command = commandName(preset.id);
                     if (command.isEmpty()) continue;
@@ -78,7 +81,9 @@ void Workbench::installCompletions(QVBoxLayout* stack)
             cursor.setPosition(start + mention.size(), QTextCursor::KeepAnchor);
             cursor.removeSelectedText();
             editor_->setTextCursor(cursor);
-            selectDirectory(directory);
+            if (ports::isWorkspaceSearchSkillPreset(preset_))
+                selectDirectory(directory, preset_, searchToolGeneration_);
+            else selectDirectory(directory);
         });
     stack->addWidget(completions_);
 }
@@ -119,13 +124,21 @@ bool Workbench::runExactCommand(const QString& input)
     QString selected;
     for (const auto& preset : presets_) {
         if (preset.id == "plan-review" && !reviewAvailable_) continue;
-        if (name != commandName(preset.id).toLower()) continue;
+        if (ports::isWorkspaceSearchSkillPreset(preset.id)) {
+            if (input.mid(1) != commandName(preset.id) && name != ports::workspaceSearchSkillId) continue;
+            if (searchToolGeneration().isEmpty()) continue;
+        } else if (name != commandName(preset.id).toLower()) continue;
         if (!selected.isEmpty()) { showError(tr("有多项同名预设，请从候选中选择。")); return true; }
         selected = preset.id;
     }
     if (!selected.isEmpty()) {
         editor_->clear();
         choosePreset(selected);
+        return true;
+    }
+    const auto skill = QString::fromLatin1(ports::workspaceSearchSkillId);
+    if (name == skill || name.startsWith(skill + "@")) {
+        showError(tr("请在已设置根目录的工作区选择可用的检索技能版本。"));
         return true;
     }
     if (name == "plan" || name == "plan-review" || name == "ask" || name == "skill-routing" || name == "analysis" ||
@@ -162,7 +175,8 @@ void Workbench::runCommand(const QString& action)
 QString Workbench::presetLabel() const
 {
     if (preset_ == "plan-review" && !reviewAvailable_) return {};
-    for (const auto& entry : presets_) if (entry.id == preset_) return entry.label;
+    if (ports::isWorkspaceSearchSkillPreset(preset_) && (!searchSkills_ || !search_ || searchToolGeneration_.isEmpty())) return {};
+    for (const auto& entry : presets_) if (entry.id == preset_) return displayPreset(entry);
     return {};
 }
 
@@ -170,13 +184,23 @@ void Workbench::choosePreset(const QString& id)
 {
     if (submitting_ || archived_ || !agentAvailable_ || approval_ || image_ || readDraft_) return;
     if (!id.isEmpty()) {
-        if (search_ || ((file_ || document_) && id != "material-workflow")) {
+        const bool skill = ports::isWorkspaceSearchSkillPreset(id);
+        if ((search_ && !skill) || ((file_ || document_) && id != "material-workflow")) {
             showError(tr("该预设不支持当前资料，请先移除本轮资料。"));
             return;
         }
         if ((id == "plan-review" && !reviewAvailable_) ||
             std::none_of(presets_.cbegin(), presets_.cend(), [&](const auto& entry) { return entry.id == id; })) {
             showError(tr("该预设已变化，请重新选择。"));
+            return;
+        }
+        if (skill) {
+            const auto generation = searchToolGeneration();
+            if (generation.isEmpty()) {
+                showError(tr("工作区检索技能不可用，请检查工作区和检索工具。"));
+                return;
+            }
+            selectDirectory(search_ ? search_->relativeDirectory : files_->directory(), id, generation);
             return;
         }
     }

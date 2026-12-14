@@ -110,6 +110,8 @@ public:
         if (!reviews.hasValue()) return pr::failedTask(reviews.error());
         const auto retries = bindings->retries->observe(context, retrySessionKey);
         if (!retries.hasValue()) return pr::failedTask(retries.error());
+        const auto searchSkills = bindings->searchSkills->observe(context, workspaceSearchSkillSessionKey);
+        if (!searchSkills.hasValue()) return pr::failedTask(searchSkills.error());
         pr::Runtime browser([files = bindings->files](pr::Context child) {
             const auto browser = child.consume<WorkspaceBrowserPort>({workspaceBrowserKey});
             if (!browser.hasValue()) return pr::failedTask(browser.error());
