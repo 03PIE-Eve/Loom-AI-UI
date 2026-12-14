@@ -1,15 +1,20 @@
 #include "workbench.hpp"
+#include "files.hpp"
 #include <plugin_runtime/qt/scheduler.hpp>
 
 #include <QApplication>
+#include <QComboBox>
 #include <QDialog>
+#include <QFileDialog>
 #include <QFontDatabase>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTest>
+#include <QTemporaryDir>
 #include <QTextBrowser>
 #include <iostream>
 #include <stdexcept>
@@ -97,21 +102,74 @@ struct SessionsStub final : SessionPort {
     }
 };
 
+struct SummariesStub final : SessionSummaryPort {
+    SummarySnapshot state;
+    std::function<void(const SummarySnapshot&)> observer;
+    QString endRun, model;
+    int discarded = 0;
+
+    std::unique_ptr<SessionSubscription> watch(std::function<void(const SummarySnapshot&)> handler) override
+    {
+        observer = std::move(handler);
+        observer(state);
+        return std::make_unique<Watch>([this] { observer = {}; });
+    }
+    pr::Task<void> preview(QString id, QString end, ModelRoute route) override
+    {
+        CHECK(id == state.sessionId && state.available);
+        endRun = end;
+        model = route.model;
+        state.previewId = "ticket-" + end;
+        state.previewText = "<b>预览</b>";
+        observer(state);
+        return pr::completedTask();
+    }
+    pr::Task<void> apply(QString id, QString ticket) override
+    {
+        CHECK(id == state.sessionId && ticket == "ticket-" + endRun);
+        state.activeText = state.previewText;
+        return clear();
+    }
+    pr::Task<void> restore(QString id) override
+    {
+        CHECK(id == state.sessionId && !state.activeText.isEmpty());
+        state.activeText.clear();
+        return clear();
+    }
+    pr::Task<void> cancelPreview(QString id) override
+    {
+        CHECK(id == state.sessionId);
+        ++discarded;
+        return clear();
+    }
+    pr::Task<void> clear()
+    {
+        state.previewText.clear();
+        state.previewId.clear();
+        if (observer) observer(state);
+        return pr::completedTask();
+    }
+};
+
 struct Scene {
     std::shared_ptr<pr::qt::QtScheduler> scheduler = std::make_shared<pr::qt::QtScheduler>();
     pr::ServiceRegistry services{scheduler};
     std::shared_ptr<ModelsStub> models = std::make_shared<ModelsStub>();
     std::shared_ptr<SessionsStub> sessions = std::make_shared<SessionsStub>();
+    std::shared_ptr<SummariesStub> summaries = std::make_shared<SummariesStub>();
     pr::ProviderHandle settings = services.stage<ModelSettingsPort>({modelSettingsKey}, models).value();
     pr::ProviderHandle history = services.stage<SessionPort>({sessionKey}, sessions).value();
+    pr::ProviderHandle summary = services.stage<SessionSummaryPort>({sessionSummaryKey}, summaries).value();
     std::unique_ptr<Workbench> view;
 
     Scene()
     {
         CHECK(settings.publish().hasValue());
         CHECK(history.publish().hasValue());
+        CHECK(summary.publish().hasValue());
         view = std::make_unique<Workbench>(services.find<SessionPort>({sessionKey}).value(),
-            services.find<ModelSettingsPort>({modelSettingsKey}).value(), scheduler);
+            services.find<ModelSettingsPort>({modelSettingsKey}).value(),
+            services.find<SessionSummaryPort>({sessionSummaryKey}).value(), scheduler);
         CHECK(view->connected());
         view->setProperty("PluginRuntimeReducedMotion", true);
         view->resize(920, 640);
@@ -123,8 +181,10 @@ struct Scene {
         view.reset();
         (void)settings.retire();
         (void)history.retire();
+        (void)summary.retire();
         (void)settings.release();
         (void)history.release();
+        (void)summary.release();
         (void)scheduler->close();
     }
     QPushButton* button(const char* id) { return child<QPushButton>(*view, id); }
@@ -268,6 +328,207 @@ void settings()
     CHECK(!scene.sessions->observer);
 }
 
+void summaries()
+{
+    Scene scene;
+    auto& service = *scene.summaries;
+    auto& port = *scene.sessions;
+    port.state.selectedId = "A";
+    port.state.turns = {{"first", "第一问", "第一答"}, {"cancelled", "中断", {}, {}, false, true},
+                        {"last", "第二问", "第二答"}};
+    port.publish();
+    service.state.sessionId = "A";
+    auto open = [&] {
+        service.observer(service.state);
+        scene.editor()->setPlainText("/compact");
+        QTest::keyClick(scene.editor(), Qt::Key_Return);
+        wait();
+        CHECK(port.submissions.isEmpty());
+    };
+    open();
+    CHECK(scene.editor()->toPlainText() == "/compact");
+    CHECK(!scene.view->findChild<QDialog*>("LoomAiSummary"));
+    service.state.available = true;
+    open();
+    CHECK(scene.editor()->toPlainText().isEmpty());
+    auto* range = child<QComboBox>(*scene.view, "LoomAiSummaryRange");
+    CHECK(range->count() == 2 && range->currentIndex() == 0);
+    CHECK(!scene.button("LoomAiApplySummary")->isEnabled());
+    scene.button("LoomAiGenerateSummary")->click();
+    wait();
+    CHECK(service.endRun == "first" && service.model == scene.models->route.model);
+    CHECK(child<QPlainTextEdit>(*scene.view, "LoomAiSummaryPreview")->toPlainText() == "<b>预览</b>");
+    range->setCurrentIndex(1);
+    wait();
+    CHECK(!scene.button("LoomAiApplySummary")->isEnabled() && service.discarded == 1);
+    scene.button("LoomAiGenerateSummary")->click();
+    wait();
+    CHECK(service.endRun == "last");
+    scene.button("LoomAiApplySummary")->click();
+    wait();
+    CHECK(service.state.activeText == "<b>预览</b>" && service.discarded == 1);
+    service.state.available = false;
+    open();
+    CHECK(!scene.button("LoomAiGenerateSummary")->isEnabled());
+    scene.button("LoomAiRestoreSummary")->click();
+    wait();
+    CHECK(service.state.activeText.isEmpty());
+    service.state.available = true;
+    open();
+    scene.button("LoomAiGenerateSummary")->click();
+    wait();
+    scene.button("LoomAiCloseSummary")->click();
+    wait();
+    CHECK(service.discarded == 2 && service.state.previewId.isEmpty());
+    scene.view.reset();
+    CHECK(!service.observer);
+}
+
+struct BrowserStub final : WorkspaceBrowserPort {
+    WorkspaceBrowserCallbacks callbacks;
+    WorkspaceBrowserScope scope;
+    QPointer<QWidget> content;
+    struct Panel final : WorkspaceBrowserPanel {
+        BrowserStub* owner;
+        QWidget frame;
+        explicit Panel(BrowserStub* source) : owner(source) { owner->content = &frame; }
+        QWidget& widget() noexcept override { return frame; }
+        void setScope(const WorkspaceBrowserScope& current) override { owner->scope = current; }
+        void open(const WorkspaceBrowserTarget&, const QString&) override {}
+    };
+
+    std::unique_ptr<WorkspaceBrowserPanel> create(WorkspaceBrowserCallbacks actions) override
+    {
+        callbacks = std::move(actions);
+        return std::make_unique<Panel>(this);
+    }
+};
+
+void browser()
+{
+    Scene scene;
+    auto& port = *scene.sessions;
+    auto browser = std::make_shared<BrowserStub>();
+    auto provider = scene.services.stage<WorkspaceBrowserPort>({workspaceBrowserKey}, browser).value();
+    CHECK(provider.publish().hasValue());
+    FilesConnection binding;
+    pr::CancellationSource lifetime;
+    binding.bind(scene.view->files());
+    auto* toggle = scene.button("LoomAiFiles");
+    CHECK(!toggle->isVisible());
+    const auto ref = scene.services.find<WorkspaceBrowserPort>({workspaceBrowserKey}).value();
+    binding.attach(ref, lifetime.token());
+    CHECK(toggle->isVisible() && !browser->content->isVisible());
+    port.state.selectedWorkspaceId = "project";
+    port.state.workspaces = {{"project", "项目"}};
+    port.publish();
+    toggle->click();
+    wait();
+    CHECK(browser->content->isVisible() && browser->scope.workspaceId == "project");
+    const auto old = browser->scope.revision;
+    browser->callbacks.rootRequested(old, "D:/project");
+    wait();
+    CHECK(port.commands.last().action == SessionAction::SetWorkspaceRoot);
+    CHECK(port.commands.last().sessionId == "project" && port.commands.last().value == "D:/project");
+    port.state.workspaces[0].rootPath = "D:/project";
+    port.state.workspaces[0].rootIdentity = "verified";
+    port.publish();
+    auto* remove = scene.button("LoomAiRemoveAttachment");
+    QByteArray digest(64, 'a');
+    browser->callbacks.attachmentSelected(old, "stale.md", digest);
+    CHECK(!remove->isVisible());
+    scene.view->resize(435, 485);
+    wait();
+    CHECK(!scene.editor()->isVisible());
+    browser->callbacks.attachmentSelected(browser->scope.revision, "file.md", digest);
+    wait();
+    CHECK(!browser->content->isVisible() && scene.editor()->isVisible() && remove->isVisible());
+    scene.editor()->setPlainText("分析");
+    auto confirm = [&](bool approve, bool changeRoute = false) {
+        scene.button("LoomAiSend")->click();
+        wait();
+        auto* dialog = child<QDialog>(*scene.view, "LoomAiApproveAttachment");
+        const auto message = child<QLabel>(*dialog, "LoomAiConfirmMessage")->text();
+        CHECK(message.contains("file.md") && message.contains(scene.models->route.endpoint));
+        CHECK(scene.button("LoomAiReject")->isDefault());
+        if (changeRoute) ++scene.models->route.revision;
+        scene.button(approve ? "LoomAiApprove" : "LoomAiReject")->click();
+        wait();
+    };
+    confirm(false);
+    confirm(true, true);
+    CHECK(port.submissions.isEmpty() && scene.editor()->toPlainText() == "分析");
+    confirm(true);
+    CHECK(port.submissions.size() == 1);
+    const auto& request = port.submissions.first();
+    CHECK(request.workspaceId == "project" && request.file && !request.image);
+    CHECK(request.file->relativeFile == "file.md" && request.file->digest == digest);
+    CHECK(request.file->approvedEndpoint == request.route.endpoint && request.file->approvedModel == request.route.model);
+    port.acceptance.resolve();
+    wait();
+    CHECK(!remove->isVisible());
+    toggle->click();
+    wait();
+    const auto callback = browser->callbacks.attachmentSelected;
+    const auto revision = browser->scope.revision;
+    callback(revision, "file2.md", digest);
+    CHECK(remove->isVisible());
+    lifetime.requestCancel();
+    binding.detach();
+    CHECK(browser->content.isNull() && !toggle->isVisible() && !remove->isVisible());
+    pr::CancellationSource next;
+    binding.attach(ref, next.token());
+    toggle->click();
+    wait();
+    callback(revision, "old.md", digest);
+    CHECK(!remove->isVisible());
+    scene.view.reset();
+    CHECK(browser->content.isNull());
+    binding.detach();
+    (void)provider.retire();
+    (void)provider.release();
+}
+
+void imageInput()
+{
+    Scene scene;
+    scene.models->route.imageInputEnabled = true;
+    scene.view->resize(420, 400);
+    scene.view->hide();
+    scene.view->show();
+    wait();
+    QTemporaryDir dir;
+    CHECK(dir.isValid());
+    const auto path = dir.filePath("sample.png");
+    QImage image(4, 4, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    CHECK(image.save(path));
+    scene.button("LoomAiMore")->click();
+    wait();
+    child<QAction>(*scene.view, "LoomAiAddImage")->trigger();
+    child<QMenu>(*scene.view, "LoomAiActions")->close();
+    wait();
+    auto* picker = child<QFileDialog>(*scene.view, "LoomAiImagePicker");
+    CHECK(QMetaObject::invokeMethod(picker, "fileSelected", Qt::DirectConnection, Q_ARG(QString, path)));
+    picker->reject();
+    wait();
+    CHECK(scene.button("LoomAiRemoveAttachment")->isVisible());
+    scene.editor()->setPlainText("颜色？");
+    scene.button("LoomAiSend")->click();
+    wait();
+    auto* confirm = child<QLabel>(*scene.view, "LoomAiConfirmMessage");
+    CHECK(confirm->text().contains("sample.png") && !confirm->text().contains(dir.path()));
+    scene.button("LoomAiApprove")->click();
+    wait();
+    CHECK(scene.sessions->submissions.size() == 1);
+    const auto& intent = scene.sessions->submissions.first();
+    CHECK(!intent.file && intent.image && intent.image->name == "sample.png" && intent.image->mime == "image/png");
+    CHECK(intent.image->approvedEndpoint == intent.route.endpoint && intent.image->approvedModel == intent.route.model);
+    scene.sessions->acceptance.resolve();
+    wait();
+    CHECK(!scene.button("LoomAiRemoveAttachment")->isVisible());
+}
+
 void preview()
 {
     const auto font = QFontDatabase::addApplicationFont("C:/Windows/Fonts/msyh.ttc");
@@ -309,12 +570,16 @@ void preview()
 
 int main(int argc, char** argv)
 {
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
     try {
         if (app.arguments().contains("--preview")) { preview(); return 0; }
         admission();
         navigation();
         settings();
+        summaries();
+        browser();
+        imageInput();
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "UI test failed: " << e.what() << '\n';

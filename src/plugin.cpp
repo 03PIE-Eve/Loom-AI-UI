@@ -1,4 +1,5 @@
 #include "workbench.hpp"
+#include "files.hpp"
 #include <plugin_runtime/module/qt_plugin.hpp>
 #include <plugin_runtime/qt/scheduler.hpp>
 #include <plugin_runtime/ui/start_page.hpp>
@@ -9,23 +10,30 @@ namespace ui = plugin_runtime::ui;
 using namespace loom_ai::ports;
 
 namespace {
-pr::Task<void> bindStart(const pr::Context& context, const loom::chat::Scheduler& scheduler)
+using FilesConnection = loom::chat::FilesConnection;
+
+pr::Task<void> bindStart(const pr::Context& context, const loom::chat::Scheduler& scheduler,
+                         const std::shared_ptr<FilesConnection>& files)
 {
     const auto start = context.consume<ui::StartPageServiceV1>({ui::startPageServiceKey});
     const auto commands = context.consume<ui::CommandService>({"ui.commands"});
     const auto session = context.consume<SessionPort>({sessionKey});
+    const auto summary = context.consume<SessionSummaryPort>({sessionSummaryKey});
     const auto models = context.consume<ModelSettingsPort>({modelSettingsKey});
     if (!start.hasValue()) return pr::failedTask(start.error());
     if (!commands.hasValue()) return pr::failedTask(commands.error());
     if (!session.hasValue()) return pr::failedTask(session.error());
+    if (!summary.hasValue()) return pr::failedTask(summary.error());
     if (!models.hasValue()) return pr::failedTask(models.error());
 
     std::optional<pr::Result<std::shared_ptr<ui::StartPageHandleV1>>> page;
     const auto mounted = start.value().withService([&](ui::StartPageServiceV1& service) {
         page.emplace(service.add(context, {"conversation",
-            [sessions = session.value(), settings = models.value(), scheduler]() -> std::unique_ptr<QWidget> {
-                auto view = std::make_unique<loom::chat::Workbench>(sessions, settings, scheduler);
+            [sessions = session.value(), settings = models.value(), summaries = summary.value(), scheduler, files]()
+                -> std::unique_ptr<QWidget> {
+                auto view = std::make_unique<loom::chat::Workbench>(sessions, settings, summaries, scheduler);
                 if (!view->connected()) return {};
+                files->bind(view->files());
                 return view;
             }}));
     });
@@ -64,14 +72,33 @@ public:
     pr::Task<void> activate(pr::Context context) override
     {
         // The child waits for all providers. Their retirement withdraws both UI effects together.
-        pr::Runtime connection([scheduler = std::make_shared<pr::qt::QtScheduler>(this)](pr::Context child) {
-            return bindStart(child, scheduler);
+        const auto files = std::make_shared<FilesConnection>();
+        pr::Runtime connection([scheduler = std::make_shared<pr::qt::QtScheduler>(this), files](pr::Context child) {
+            return bindStart(child, scheduler, files);
         }, {pr::ServiceRequirement::of<ui::StartPageServiceV1>({ui::startPageServiceKey}),
             pr::ServiceRequirement::of<ui::CommandService>({"ui.commands"}),
             pr::ServiceRequirement::of<SessionPort>({sessionKey}),
+            pr::ServiceRequirement::of<SessionSummaryPort>({sessionSummaryKey}),
             pr::ServiceRequirement::of<ModelSettingsPort>({modelSettingsKey})});
         const auto linked = context.inject(connection);
-        return linked.hasValue() ? pr::completedTask() : pr::failedTask(linked.error());
+        if (!linked.hasValue()) return pr::failedTask(linked.error());
+
+        pr::Runtime browser([files](pr::Context child) {
+            const auto browser = child.consume<WorkspaceBrowserPort>({workspaceBrowserKey});
+            if (!browser.hasValue()) return pr::failedTask(browser.error());
+            const auto binding = child.effect([files, source = browser.value()](pr::EffectSetupContext setup) {
+                const auto cleanup = setup.addCleanup([files] {
+                    files->detach();
+                    return pr::completedTask();
+                });
+                if (!cleanup.hasValue()) return pr::failedTask(cleanup.error());
+                files->attach(source, setup.cancellation());
+                return pr::completedTask();
+            }, workspaceBrowserKey);
+            return binding.hasValue() ? binding.value().ready() : pr::failedTask(binding.error());
+        }, {pr::ServiceRequirement::of<WorkspaceBrowserPort>({workspaceBrowserKey})});
+        const auto optional = context.inject(browser);
+        return optional.hasValue() ? pr::completedTask() : pr::failedTask(optional.error());
     }
 };
 

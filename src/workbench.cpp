@@ -1,7 +1,9 @@
 #include "workbench.hpp"
+#include "files.hpp"
 #include "model_settings.hpp"
 #include "presentation.hpp"
 #include "sidebar.hpp"
+#include "summary.hpp"
 #include "transcript.hpp"
 
 #include <QAbstractTextDocumentLayout>
@@ -59,8 +61,9 @@ private:
 };
 } // namespace
 
-Workbench::Workbench(Sessions sessions, Models models, Scheduler scheduler)
-    : sessions_(std::move(sessions)), models_(std::move(models)), scheduler_(std::move(scheduler))
+Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Scheduler scheduler)
+    : sessions_(std::move(sessions)), models_(std::move(models)), summaries_(std::move(summaries)),
+      scheduler_(std::move(scheduler))
 {
     setObjectName("LoomAiStartConversation");
     setAccessibleName(tr("会话"));
@@ -90,6 +93,7 @@ Workbench::Workbench(Sessions sessions, Models models, Scheduler scheduler)
     toggle_->setCheckable(true);
     toggle_->setFocusPolicy(Qt::TabFocus);
     connect(toggle_, &QPushButton::clicked, this, [this] { setSidebar(!open_); });
+    files_ = std::make_unique<Files>(this);
     slide_ = new QVariantAnimation(this);
     slide_->setDuration(380);
     slide_->setEasingCurve(QEasingCurve::OutCubic);
@@ -118,10 +122,23 @@ Workbench::Workbench(Sessions sessions, Models models, Scheduler scheduler)
         });
     });
     if (!connected.hasValue()) subscription_.reset();
+    const auto watching = summaries_.withService([this](ports::SessionSummaryPort& service) {
+        summarySubscription_ = service.watch([view = QPointer<Workbench>(this)](const ports::SummarySnapshot& state) {
+            if (!view) return;
+            view->summaryState_ = state;
+            if (view->summary_) view->summary_->render(state);
+        });
+    });
+    if (!watching.hasValue()) summarySubscription_.reset();
     updateActions();
 }
 
-Workbench::~Workbench() { subscription_.reset(); }
+Workbench::~Workbench()
+{
+    summarySubscription_.reset();
+    subscription_.reset();
+    files_->detach();
+}
 
 void Workbench::buildComposer()
 {
@@ -130,6 +147,15 @@ void Workbench::buildComposer()
     auto* stack = new QVBoxLayout(composer_);
     stack->setContentsMargins(10, 9, 10, 9);
     stack->setSpacing(4);
+    attachment_ = new QPushButton(composer_);
+    attachment_->setObjectName("LoomAiRemoveAttachment");
+    attachment_->setProperty("inlineAction", true);
+    attachment_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    attachment_->setFixedHeight(28);
+    attachment_->setCursor(Qt::PointingHandCursor);
+    attachment_->hide();
+    connect(attachment_, &QPushButton::clicked, this, &Workbench::clearAttachment);
+    stack->addWidget(attachment_);
     editor_ = new Editor(composer_, [this] { send(); });
     stack->addWidget(editor_);
     connect(editor_, &QPlainTextEdit::textChanged, this, [this] { updateActions(); });
@@ -138,9 +164,19 @@ void Workbench::buildComposer()
     auto* add = iconButton(composer_, "LoomAiMore", tr("更多对话操作"), Glyph::Add);
     connect(add, &QPushButton::clicked, this, [this, add] {
         auto* menu = new QMenu(this);
+        menu->setObjectName("LoomAiActions");
         menu->setAttribute(Qt::WA_DeleteOnClose);
         menu->addAction(tr("新建会话"), sidebar_, &Sidebar::createSession);
         menu->addAction(tr("搜索会话"), this, [this] { setSidebar(true, false); sidebar_->focusSearch(); });
+        if (route_.imageInputEnabled) {
+            auto* attach = menu->addAction(tr("添加图片…"), this, &Workbench::chooseImage);
+            attach->setObjectName("LoomAiAddImage");
+            attach->setEnabled(!archived_ && !submitting_);
+        }
+        if (summaryState_.available || !summaryState_.activeText.isEmpty()) {
+            auto* summary = menu->addAction(tr("会话摘要…"), this, [this] { openSummary(); });
+            summary->setEnabled(!selected_.isEmpty() && activeRun_.isEmpty() && !archived_ && !submitting_);
+        }
         menu->addAction(tr("模型设置…"), this, &Workbench::openSettings);
         menu->popup(add->mapToGlobal(QPoint(0, -menu->sizeHint().height() - 4)));
     });
@@ -195,6 +231,8 @@ void Workbench::applyTheme()
 
 void Workbench::layoutContent()
 {
+    const int right = files_->arrange(width(), height());
+    if (right && width() < 920 && open_) { setSidebar(false, false); return; }
     const int panel = qBound(142, width() * 37 / 100, 224);
     const int occupied = qRound(panel * progress_);
     sidebar_->setGeometry(9 + occupied - panel, 5, panel, qMax(1, height() - 13));
@@ -202,15 +240,18 @@ void Workbench::layoutContent()
     toggle_->move(11 + qRound(progress_ * qMax(0, panel - 40)), 10);
     toggle_->raise();
     const int left = 14 + occupied;
-    const int available = qMax(1, width() - left - 14);
+    const int available = qMax(1, width() - left - 14 - right);
+    column_->setVisible(!right || width() >= 655);
     const int span = qMin(590, available);
     column_->setGeometry(left + (available - span) / 2, 44, span, qMax(1, height() - 53));
     const auto title = route_.model.isEmpty() ? tr("选择模型") : route_.model;
     model_->setText(model_->fontMetrics().elidedText(title, Qt::ElideMiddle, qBound(20, span - 120, 238)));
+    updateAttachment();
 }
 
 void Workbench::setSidebar(bool open, bool animate)
 {
+    if (open && width() < 920) files_->hidePanel();
     slide_->stop();
     open_ = open;
     toggle_->setChecked(open);
@@ -230,6 +271,7 @@ void Workbench::refreshModel()
 {
     const auto read = models_.withService([this](ports::ModelSettingsPort& service) { route_ = service.current(); });
     if (!read.hasValue()) showError(QString::fromStdString(read.error().message));
+    if (image_ && !route_.imageInputEnabled) clearAttachment();
     model_->setAccessibleName(tr("模型设置 %1").arg(route_.model));
     model_->setToolTip(route_.model.isEmpty() ? tr("配置模型") : tr("模型设置 · %1").arg(route_.model));
     layoutContent();
@@ -247,6 +289,24 @@ void Workbench::openSettings()
         editor_->setFocus();
     });
     dialog->open();
+}
+
+bool Workbench::openSummary()
+{
+    if (!summaryState_.available && summaryState_.activeText.isEmpty()) {
+        showError(tr("请先启用压缩插件。"));
+        return false;
+    }
+    if (selected_.isEmpty() || selected_ != summaryState_.sessionId || archived_ || !activeRun_.isEmpty() || submitting_) {
+        showError(tr("请在已有会话完成问答后打开摘要。"));
+        return false;
+    }
+    showError({});
+    if (summary_) { summary_->raise(); summary_->activateWindow(); return true; }
+    refreshModel();
+    summary_ = new SummaryDialog(this, summaries_, scheduler_, route_, turns_, summaryState_);
+    summary_->open();
+    return true;
 }
 
 void Workbench::command(ports::SessionCommand input)
@@ -267,6 +327,7 @@ void Workbench::command(ports::SessionCommand input)
             } else if (action == Action::OpenHistory) {
                 view->drafts_.clear();
                 view->editor_->clear();
+                view->clearAttachment();
             }
         });
 }
@@ -276,10 +337,14 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
     if (revision_ && snapshot.revision <= *revision_) return;
     revision_ = snapshot.revision;
     const auto previous = selected_;
-    if (selected_ != snapshot.selectedId) {
-        drafts_.insert(selected_, editor_->toPlainText());
-        selected_ = snapshot.selectedId;
-        editor_->setPlainText(drafts_.take(selected_));
+    const auto key = draftKey();
+    const bool scopeChanged = selected_ != snapshot.selectedId || workspace_ != snapshot.selectedWorkspaceId;
+    selected_ = snapshot.selectedId;
+    workspace_ = snapshot.selectedWorkspaceId;
+    if (scopeChanged) clearAttachment();
+    if (key != draftKey()) {
+        drafts_.insert(key, editor_->toPlainText());
+        editor_->setPlainText(drafts_.take(draftKey()));
         editor_->moveCursor(QTextCursor::End);
         archived_ = false;
     }
@@ -288,6 +353,9 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
     activeRun_.clear();
     for (const auto& turn : snapshot.turns)
         if (turn.running) activeRun_ = turn.runId;
+    if (summary_ && (previous != selected_ || !activeRun_.isEmpty() || archived_)) summary_->reject();
+    turns_ = snapshot.turns;
+    files_->render(snapshot);
     sidebar_->render(snapshot);
     transcript_->display(selected_, snapshot.turns);
     if (!snapshot.error.isEmpty() || previous != selected_) showError(snapshot.error);
@@ -308,17 +376,33 @@ void Workbench::updateActions()
     stop_->setVisible(running);
     stop_->setEnabled(!stopping_ && running);
     model_->setEnabled(!submitting_);
+    attachment_->setEnabled(!submitting_);
     editor_->setReadOnly(submitting_ || archived_);
     editor_->setPlaceholderText(archived_ ? tr("恢复归档后可继续对话") : tr("想聊点什么？"));
 }
 
+QString Workbench::draftKey() const
+{
+    return selected_.isEmpty() ? "new:" + workspace_ : "session:" + selected_;
+}
+
 void Workbench::send()
 {
-    if (!send_->isEnabled() || !activeRun_.isEmpty()) return;
+    if (!send_->isEnabled() || !activeRun_.isEmpty() || approval_) return;
+    if (editor_->toPlainText().trimmed() == "/compact") {
+        if (openSummary()) editor_->clear();
+        return;
+    }
     if (route_.model.trimmed().isEmpty() || route_.endpoint.trimmed().isEmpty()) { openSettings(); return; }
-    const auto origin = selected_;
-    ports::SubmitIntent intent{origin, QUuid::createUuid().toString(QUuid::WithoutBraces),
-                               editor_->toPlainText().trimmed(), route_};
+    ports::SubmitIntent intent{selected_, QUuid::createUuid().toString(QUuid::WithoutBraces),
+                               editor_->toPlainText().trimmed(), route_, workspace_, file_, image_};
+    if (file_ || image_) approveAttachment(std::move(intent));
+    else submit(std::move(intent));
+}
+
+void Workbench::submit(ports::SubmitIntent intent)
+{
+    const auto origin = draftKey();
     submitting_ = true;
     showError({});
     updateActions();
@@ -329,7 +413,10 @@ void Workbench::send()
             if (!result.hasValue()) view->showError(QString::fromStdString(result.error().message));
             else {
                 view->drafts_.remove(origin);
-                if (view->selected_ == origin) view->editor_->clear();
+                if (view->draftKey() == origin) {
+                    view->editor_->clear();
+                    view->clearAttachment();
+                }
             }
             view->updateActions();
         });

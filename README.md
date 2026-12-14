@@ -4,6 +4,13 @@
 
 本仓只处理交互与显示。模型配置、凭据、会话历史、运行和取消由后端插件管理。缺少服务时保留桌面的插件管理界面。
 
+## 可选能力
+
+- 启用压缩插件后，在已有会话输入 `/compact` 或点击「＋」中的「会话摘要」，选择截止轮次并生成预览。确认后应用。停用压缩插件仍可恢复完整上下文。
+- 启用 Files 后，右上角显示工作区文件按钮。在工作区会话中打开面板并选择目录，浏览和搜索文件。选择文本文件后可点击「加入本轮资料」。
+- 开启模型的图片输入后，可在「＋」中选择一张 PNG 或 JPEG。上限为 4 MiB、单边 4096 像素和总计 8 百万像素。
+- 每次只附加一份资料。点击附件可移除。发送前会显示文件名、模型和接收端点供确认。取消会保留草稿，切换会话会清除待发送的资料。
+
 ## 独立构建
 
 使用与 Workbench 契约 7 一致的 MSVC x64 工具链。设置 `PLUGIN_RUNTIME_WORKBENCH_SDK`、`PLUGIN_RUNTIME_QT5152_ROOT`、`LOOM_AI_CONTRACTS` 指向已安装的 SDK 0.4.0、Qt 5.15.2 和 LoomAiContracts 2。只需本仓源代码。
@@ -14,4 +21,4 @@ cmake --build --preset msvc-release
 ctest --preset msvc-release
 ```
 
-生成 `build/msvc-release/loom_ai_ui.pluginpkg` 及 `plugin-release.json`。预览版覆盖基础问答。详见[开始页设计](docs/start-page.md)。
+生成 `build/msvc-release/loom_ai_ui.pluginpkg` 及 `plugin-release.json`。详见[开始页设计](docs/start-page.md)。

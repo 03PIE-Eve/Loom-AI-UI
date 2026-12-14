@@ -16,6 +16,7 @@ public:
     void render(const ports::SessionSnapshot& state);
     void focusSearch();
     void createSession();
+    void createWorkspace();
     QString query() const;
 private:
     void populate();
@@ -27,7 +28,7 @@ private:
     std::function<void()> settings_;
     QVector<ports::SessionRow> rows_;
     QVector<ports::SessionWorkspace> workspaces_;
-    QString selected_;
+    QString selected_, workspace_;
     bool archived_ = false;
     QLineEdit* search_ = nullptr;
     QListWidget* list_ = nullptr;

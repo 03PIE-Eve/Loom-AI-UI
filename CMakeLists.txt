@@ -12,7 +12,9 @@ find_package(Qt5 5.15.2 EXACT CONFIG REQUIRED COMPONENTS Widgets)
 add_compile_options("$<$<CXX_COMPILER_ID:MSVC>:/utf-8>" "$<$<CXX_COMPILER_ID:MSVC>:/permissive->")
 
 add_library(loom_conversation STATIC
-    src/workbench.cpp src/presentation.cpp src/transcript.cpp src/model_settings.cpp src/sidebar.cpp)
+    src/workbench.cpp src/presentation.cpp src/transcript.cpp src/model_settings.cpp src/sidebar.cpp
+    src/summary.cpp src/files.cpp src/attachments.cpp src/session_catalog_projection.cpp
+    src/local_markdown_browser.cpp src/report.cpp src/report_pdf.cpp)
 target_link_libraries(loom_conversation PUBLIC Qt5::Widgets PluginRuntime::Qt LoomAi::Contracts)
 target_include_directories(loom_conversation PUBLIC src)
 

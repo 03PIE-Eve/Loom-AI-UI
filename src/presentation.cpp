@@ -1,6 +1,9 @@
 #include "presentation.hpp"
 #include <QApplication>
 #include <QGraphicsBlurEffect>
+#include <QDialog>
+#include <QLabel>
+#include <QVBoxLayout>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPropertyAnimation>
@@ -65,6 +68,24 @@ protected:
             p.drawRoundedRect(QRectF(-2, -2, 9, 9), 2, 2);
             p.drawPolyline(QPolygonF({QPointF(-5, 3), QPointF(-7, 3), QPointF(-7, -7),
                                        QPointF(3, -7), QPointF(3, -5)}));
+            break;
+        case Glyph::Folder: {
+            QPainterPath path(QPointF(-7, -5));
+            path.lineTo(-2, -5);
+            path.lineTo(0, -3);
+            path.lineTo(7, -3);
+            path.lineTo(7, 6);
+            path.lineTo(-7, 6);
+            path.closeSubpath();
+            p.drawPath(path);
+            p.drawLine(-6, 0, 6, 0);
+            break;
+        }
+        case Glyph::Export:
+            p.drawLine(0, -7, 0, 2);
+            p.drawLine(-4, -2, 0, 2);
+            p.drawLine(4, -2, 0, 2);
+            p.drawPolyline(QPolygonF({QPointF(-6, 2), QPointF(-6, 6), QPointF(6, 6), QPointF(6, 2)}));
             break;
         case Glyph::Branch: {
             p.drawEllipse(QPointF(-4, -5), 1.8, 1.8);
@@ -136,6 +157,47 @@ void revealComposer(QWidget* widget)
     anim->start();
 }
 
+QDialog* confirmation(QWidget* owner, const QString& title, const QString& body, const QString& action,
+                      const QPixmap& thumbnail)
+{
+    auto* dialog = new QDialog(owner);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle(title);
+    dialog->setProperty("confirmation", true);
+    auto* layout = new QVBoxLayout(dialog);
+    layout->setContentsMargins(18, 18, 18, 18);
+    layout->setSpacing(15);
+    if (!thumbnail.isNull()) {
+        auto* preview = new QLabel(dialog);
+        preview->setAlignment(Qt::AlignCenter);
+        preview->setPixmap(thumbnail);
+        layout->addWidget(preview);
+    }
+    auto* message = new QLabel(dialog);
+    message->setObjectName("LoomAiConfirmMessage");
+    message->setTextFormat(Qt::PlainText);
+    message->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    message->setWordWrap(true);
+    message->setText(body);
+    layout->addWidget(message);
+    auto* row = new QHBoxLayout;
+    row->addStretch();
+    auto* dismiss = new QPushButton(QDialog::tr("取消"), dialog);
+    dismiss->setObjectName("LoomAiReject");
+    dismiss->setDefault(true);
+    dismiss->setFocus();
+    auto* allow = new QPushButton(action, dialog);
+    allow->setObjectName("LoomAiApprove");
+    allow->setAutoDefault(false);
+    row->addWidget(dismiss);
+    row->addWidget(allow);
+    layout->addLayout(row);
+    QObject::connect(dismiss, &QPushButton::clicked, dialog, &QDialog::reject);
+    QObject::connect(allow, &QPushButton::clicked, dialog, &QDialog::accept);
+    dialog->resize(qMin(460, qMax(300, owner->width() - 40)), dialog->sizeHint().height());
+    return dialog;
+}
+
 QString sheet(bool dark)
 {
     // Scope the visual rules to this view. Native dialogs retain platform chrome.
@@ -152,7 +214,7 @@ QString sheet(bool dark)
         QPushButton[inlineAction="true"]:focus { border:1px solid %5; }
         QPushButton#LoomAiSend, QPushButton#LoomAiStop { background:%2; border-radius:15px; }
         QPushButton#LoomAiSend:disabled { background:%4; }
-        QPushButton#LoomAiModel { padding:1px 7px; border-radius:13px; border-color:%2; }
+        QPushButton#LoomAiModel, QPushButton#LoomAiRemoveAttachment { padding:1px 7px; border-radius:13px; border-color:%2; }
         QPushButton#LoomAiModel:hover, QPushButton#LoomAiSend:hover, QPushButton#LoomAiStop:hover { border-color:%5; }
         QPlainTextEdit#LoomAiComposer, QLineEdit#LoomAiSessionQuery, QListWidget#LoomAiSessions,
         QTextBrowser#LoomAiPrompt, QTextBrowser#LoomAiReply {
@@ -173,10 +235,12 @@ QString sheet(bool dark)
         }
         QLabel#LoomAiCaption { color:%6; }
         QLabel#LoomAiError { color:%7; background:%1; border-radius:6px; padding:5px; }
-        QDialog#LoomAiModelSettings { background: %8; }
-        QDialog#LoomAiModelSettings QLabel, QDialog#LoomAiModelSettings QCheckBox { color:%3; }
+        QDialog#LoomAiModelSettings, QDialog#LoomAiSummary, QDialog[confirmation="true"] { background: %8; }
+        QDialog#LoomAiModelSettings QLabel, QDialog#LoomAiModelSettings QCheckBox,
+        QDialog#LoomAiSummary QLabel, QDialog[confirmation="true"] QLabel { color:%3; }
         QDialog#LoomAiModelSettings QComboBox, QDialog#LoomAiModelSettings > QLineEdit,
-        QDialog#LoomAiModelSettings QPushButton {
+        QDialog#LoomAiSummary QComboBox, QDialog#LoomAiSummary QPlainTextEdit, QDialog#LoomAiSummary QPushButton,
+        QDialog#LoomAiModelSettings QPushButton, QDialog[confirmation="true"] QPushButton {
             padding:5px 8px; border:1px solid %2; background:%4; color:%3; border-radius:6px;
         }
         QDialog#LoomAiModelSettings QLineEdit#LoomAiModelId { color:%3; background:transparent; }
@@ -184,7 +248,9 @@ QString sheet(bool dark)
         QDialog#LoomAiModelSettings > QLineEdit:focus, QDialog#LoomAiModelSettings QComboBox:focus {
             border-color:%5;
         }
-        QDialog#LoomAiModelSettings QPushButton#LoomAiSaveModel { background:%5; color:white; }
+        QDialog#LoomAiModelSettings QPushButton#LoomAiSaveModel, QDialog#LoomAiSummary QPushButton#LoomAiApplySummary:enabled,
+        QDialog[confirmation="true"] QPushButton#LoomAiApprove { background:%5; color:white; }
+        QDialog#LoomAiSummary QPushButton:disabled, QDialog#LoomAiSummary QComboBox:disabled { color:%6; background:transparent; }
     )").arg(dark ? "rgba(28,30,33,222)" : "rgba(253,253,254,234)",
              dark ? "rgba(255,255,255,46)" : "rgba(20,35,47,44)",
              dark ? "#eeeeef" : "#242930",

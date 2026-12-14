@@ -1,6 +1,6 @@
 #pragma once
 
-#include <loom_ai/session.hpp>
+#include <loom_ai/compaction.hpp>
 #include <QHash>
 #include <QPointer>
 #include <QWidget>
@@ -12,22 +12,27 @@ class QPlainTextEdit;
 class QPushButton;
 class QVariantAnimation;
 class QDialog;
+namespace loom_ai::ports { struct WorkspaceBrowserScope; }
 
 namespace loom::chat {
 namespace pr = plugin_runtime;
 namespace ports = loom_ai::ports;
 using Models = pr::ServiceRef<ports::ModelSettingsPort>;
 using Sessions = pr::ServiceRef<ports::SessionPort>;
+using Summaries = pr::ServiceRef<ports::SessionSummaryPort>;
 using Scheduler = std::shared_ptr<pr::IScheduler>;
 
 class Sidebar;
 class Transcript;
+class SummaryDialog;
+class Files;
 
 class Workbench final : public QWidget {
 public:
-    Workbench(Sessions sessions, Models models, Scheduler scheduler);
+    Workbench(Sessions sessions, Models models, Summaries summaries, Scheduler scheduler);
     ~Workbench() override;
-    bool connected() const { return !!subscription_; }
+    bool connected() const { return subscription_ && summarySubscription_; }
+    Files* files() const { return files_.get(); }
 
 protected:
     void resizeEvent(QResizeEvent*) override;
@@ -35,26 +40,46 @@ protected:
     void changeEvent(QEvent*) override;
 
 private:
+    friend class Files;
     void buildComposer();
     void applyTheme();
     void layoutContent();
     void setSidebar(bool open, bool animate = true);
     void openSettings();
+    bool openSummary();
     void refreshModel();
     void command(ports::SessionCommand command);
     void render(const ports::SessionSnapshot& snapshot);
     void showError(const QString& reason);
     void send();
+    QString draftKey() const;
+    void submit(ports::SubmitIntent intent);
+    void attachFile(const ports::WorkspaceBrowserScope&, const QString&, const QByteArray&);
+    void invalidateFile();
+    void chooseImage();
+    void clearAttachment();
+    void updateAttachment();
+    void approveAttachment(ports::SubmitIntent intent);
     void stop();
     void updateActions();
 
     Sessions sessions_;
     Models models_;
+    Summaries summaries_;
     Scheduler scheduler_;
     std::unique_ptr<ports::SessionSubscription> subscription_;
+    std::unique_ptr<ports::SessionSubscription> summarySubscription_;
+    ports::SummarySnapshot summaryState_;
+    QVector<ports::SessionTurn> turns_;
+    QPointer<SummaryDialog> summary_;
+    std::unique_ptr<Files> files_;
+    std::optional<ports::SessionFile> file_;
+    std::optional<ports::SessionImage> image_;
+    QPointer<QDialog> approval_;
+    quint64 attachmentRevision_ = 0;
     ports::ModelRoute route_;
     std::optional<quint64> revision_;
-    QString selected_, activeRun_;
+    QString selected_, workspace_, activeRun_;
     QHash<QString, QString> drafts_;
     bool archived_ = false, submitting_ = false, stopping_ = false;
     bool entered_ = false, open_ = false;
@@ -67,6 +92,7 @@ private:
     QFrame* composer_ = nullptr;
     QPlainTextEdit* editor_ = nullptr;
     QLabel* error_ = nullptr;
+    QPushButton* attachment_ = nullptr;
     QPushButton *model_ = nullptr, *send_ = nullptr, *stop_ = nullptr;
     QPointer<QDialog> settings_;
     QVariantAnimation* slide_ = nullptr;

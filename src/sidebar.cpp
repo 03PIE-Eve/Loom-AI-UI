@@ -6,7 +6,6 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
-#include <QMessageBox>
 #include <QScrollBar>
 #include <QStyledItemDelegate>
 #include <QTimer>
@@ -108,7 +107,12 @@ void Sidebar::createSession()
     archived_ = false;
     search_->clear();
     populate();
-    dispatch_({Action::Select, {}, {}});
+    dispatch_({Action::Select, {}, workspace_});
+}
+
+void Sidebar::createWorkspace()
+{
+    nameDialog(Action::CreateWorkspace, tr("新建工作区"), {}, {});
 }
 
 void Sidebar::focusSearch()
@@ -122,6 +126,7 @@ QString Sidebar::query() const { return search_->text().trimmed(); }
 
 void Sidebar::render(const ports::SessionSnapshot& state)
 {
+    workspace_ = state.selectedWorkspaceId;
     if (selected_ == state.selectedId &&
         sameRows(rows_, state.sessions, [](const auto& a, const auto& b) {
             return a.id == b.id && a.title == b.title && a.workspaceId == b.workspaceId
@@ -233,19 +238,19 @@ void Sidebar::manage()
         populate();
     });
     auto* groups = menu->addMenu(tr("工作区"));
-    groups->addAction(tr("新建工作区"), this, [this] { nameDialog(Action::CreateWorkspace, tr("新建工作区"), {}, {}); });
+    groups->addAction(tr("新建工作区"), this, &Sidebar::createWorkspace);
+    groups->addAction(tr("新建未分组会话"), this, [this] { dispatch_({Action::Select, {}, {}}); });
     for (const auto& space : workspaces_) {
         auto* sub = groups->addMenu(space.name);
+        sub->addAction(tr("新建会话"), this, [this, space] { dispatch_({Action::Select, {}, space.id}); });
         sub->addAction(tr("重命名"), this, [this, space] {
             nameDialog(Action::RenameWorkspace, tr("重命名工作区"), space.id, space.name);
         });
         sub->addAction(tr("移除分组"), this, [this, space] {
-            auto* confirm = new QMessageBox(QMessageBox::Question, tr("移除工作区"),
-                tr("该分组的会话将移到「未分组」。继续移除吗？"), QMessageBox::Yes | QMessageBox::No, this);
-            confirm->setDefaultButton(QMessageBox::No);
-            confirm->setAttribute(Qt::WA_DeleteOnClose);
-            connect(confirm, &QDialog::finished, this, [this, space](int answer) {
-                if (answer == QMessageBox::Yes) dispatch_({Action::RemoveWorkspace, space.id, {}});
+            auto* confirm = confirmation(this, tr("移除工作区"),
+                tr("「%1」中的会话将移到「未分组」。继续移除吗？").arg(space.name), tr("移除分组"));
+            connect(confirm, &QDialog::accepted, this, [this, space] {
+                dispatch_({Action::RemoveWorkspace, space.id, {}});
             });
             confirm->open();
         });
