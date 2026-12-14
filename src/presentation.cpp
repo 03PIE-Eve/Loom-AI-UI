@@ -218,7 +218,8 @@ QString sheet(bool dark)
 {
     // Scope the visual rules to this view. Native dialogs retain platform chrome.
     return QStringLiteral(R"(
-        QFrame#LoomAiComposerCard, QFrame#LoomAiSidebar, QFrame#LoomAiMessage, QFrame#LoomAiToolApproval, QFrame#LoomAiUserQuestion {
+        QFrame#LoomAiComposerCard, QFrame#LoomAiSidebar, QFrame#LoomAiMessage,
+        QFrame#LoomAiToolApproval, QFrame#LoomAiPlanReview, QFrame#LoomAiUserQuestion {
             background-color:%1; border:1px solid %2; border-radius:13px;
         }
         QFrame#LoomAiMessage { border-radius:10px; }
@@ -235,13 +236,15 @@ QString sheet(bool dark)
         QPushButton#LoomAiMode:checked { color:%5; }
         QFrame#LoomAiToolApproval QLabel, QFrame#LoomAiUserQuestion QLabel, QFrame#LoomAiMessage QLabel,
         QFrame#LoomAiUserQuestion QCheckBox, QFrame#LoomAiUserQuestion QRadioButton { color:%3; }
-        QFrame#LoomAiToolApproval QPushButton, QFrame#LoomAiUserQuestion QPushButton {
+        QFrame#LoomAiToolApproval QPushButton, QFrame#LoomAiPlanReview QPushButton, QFrame#LoomAiUserQuestion QPushButton {
             padding:4px 6px; border:1px solid %2; border-radius:6px; color:%3;
         }
-        QPushButton#LoomAiAllowTool:enabled, QPushButton#LoomAiSubmitQuestion:enabled { background:%5; color:white; }
+        QPushButton#LoomAiAllowTool:enabled, QPushButton#LoomAiSubmitQuestion:enabled,
+        QPushButton#LoomAiApprovePlanReview:enabled { background:%5; color:white; }
+        QFrame#LoomAiPlanReview QPushButton:disabled { color:%6; }
         QPushButton#LoomAiModel:hover, QPushButton#LoomAiSend:hover, QPushButton#LoomAiStop:hover { border-color:%5; }
         QPlainTextEdit#LoomAiComposer, QLineEdit#LoomAiSessionQuery, QListWidget#LoomAiSessions,
-        QTextBrowser#LoomAiPrompt, QTextBrowser#LoomAiReply {
+        QTextBrowser#LoomAiPrompt, QTextBrowser#LoomAiReply, QPlainTextEdit#LoomAiPlanReviewSteps {
             border:none; background:transparent; color:%3; selection-background-color:%5;
         }
         QLineEdit#LoomAiSessionQuery { padding:5px; border:1px solid %2; border-radius:6px; }

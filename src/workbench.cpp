@@ -230,6 +230,7 @@ void Workbench::buildComposer()
             presets->setObjectName("LoomAiPresets");
             presets->addAction(tr("默认 Agent"), this, [this] { choosePreset({}); });
             for (const auto& item : presets_) {
+                if (item.id == "plan-review" && !reviewAvailable_) continue;
                 auto* action = presets->addAction(QString(item.label).replace("&", "&&"), this, [this, id = item.id] {
                     choosePreset(id);
                 });
@@ -496,9 +497,10 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
     }
     files_->render(snapshot);
     sidebar_->render(snapshot);
-    transcript_->display(selected_, snapshot.turns);
+    transcript_->display(selected_, snapshot.turns, archived_);
     updateResources();
     updateReadArtifacts();
+    updatePlanReview();
     if (!snapshot.error.isEmpty() || previous != selected_) showError(snapshot.error);
     updateActions();
     if (modeChange) {
@@ -596,7 +598,8 @@ void Workbench::send()
                                document_, preset_};
     // A quoted excerpt authorizes only the chosen selection. The source
     // answer must not also reach the model via an implicit history prefix.
-    const bool usesHistory = preset_.isEmpty() || preset_ == "plan" || preset_ == "analysis" || preset_ == "user-question";
+    const bool usesHistory = preset_.isEmpty() || preset_ == "plan" || preset_ == "plan-review" ||
+                             preset_ == "analysis" || preset_ == "user-question";
     intent.currentOnly = excerpt_.has_value() || readDraft_.has_value() || search_.has_value() || !usesHistory;
     if (!intent.currentOnly) intent.historyApproval = historyApproval_;
     if (file_ || image_ || search_ || document_ || readDraft_ || !intent.historyApproval.isEmpty()) approveScope(std::move(intent));

@@ -339,6 +339,13 @@ void Transcript::updateReadArtifacts(const QHash<QString, QString>& pending, con
     }
 }
 
+QVBoxLayout* Transcript::planArea(const QString& run) const
+{
+    for (auto* row : rows_)
+        if (row->run == run && row->complete) return row->plan;
+    return nullptr;
+}
+
 void Transcript::restore(int position)
 {
     const auto revision = ++scrollRevision_;
@@ -350,7 +357,7 @@ void Transcript::restore(int position)
     });
 }
 
-void Transcript::display(const QString& id, const QVector<loom_ai::ports::SessionTurn>& turns)
+void Transcript::display(const QString& id, const QVector<loom_ai::ports::SessionTurn>& turns, bool archived)
 {
     const bool changed = session_ != id;
     if (changed) {
@@ -370,6 +377,8 @@ void Transcript::display(const QString& id, const QVector<loom_ai::ports::Sessio
         rows_.append(row);
         layout_->insertWidget(i, row);
     }
+    if (archived)
+        for (auto* row : rows_) if (row->checklist) row->checklist->setEnabled(false);
     if (changed) restore(positions_.value(id, -1));
     else if (following_) restore(-1);
 }

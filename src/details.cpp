@@ -66,6 +66,7 @@ void Workbench::bindDetails(Details source)
     if (!details_) {
         sidebar_->setCatalog({}, {});
         updateResources();
+        updatePlanReview();
         return;
     }
     const auto bound = details_->withService([this](ports::SessionDetailsPort& provider) {
@@ -83,6 +84,7 @@ void Workbench::bindDetails(Details source)
                             state.reports.cbegin(), state.reports.cend(), sameReport))
                 view->detailDialog_->reject();
             view->detailState_ = state;
+            if (changed) view->updatePlanReview();
             view->sidebar_->setCatalog(state.historyId, state.catalog);
             if (!view->imageSourceRun_.isEmpty() &&
                 (changed || !view->image_ || state.imageNames.value(view->imageSourceRun_) != view->image_->name))

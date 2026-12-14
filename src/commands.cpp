@@ -20,7 +20,7 @@ QString commandName(const QString& id)
     if (id == "user-question") return "ask";
     if (!ports::isSkillPreset(id)) return id;
     const auto skill = ports::skillCommandName(id);
-    return builtins.contains(skill.toLower()) || skill == "ask" ? QString{} : skill;
+    return builtins.contains(skill.toLower()) || skill == "ask" || skill.toLower() == "plan-review" ? QString{} : skill;
 }
 } // namespace
 
@@ -47,6 +47,7 @@ void Workbench::installCompletions(QVBoxLayout* stack)
             if (acceptsAttachment()) options.append({"attach", tr("/attach　添加本地文档…")});
             if (agentAvailable_ && !image_ && !readDraft_ && !search_) {
                 for (const auto& preset : presets_) {
+                    if (preset.id == "plan-review" && !reviewAvailable_) continue;
                     if ((file_ || document_) && preset.id != "material-workflow") continue;
                     const auto command = commandName(preset.id);
                     if (command.isEmpty()) continue;
@@ -117,6 +118,7 @@ bool Workbench::runExactCommand(const QString& input)
     }
     QString selected;
     for (const auto& preset : presets_) {
+        if (preset.id == "plan-review" && !reviewAvailable_) continue;
         if (name != commandName(preset.id).toLower()) continue;
         if (!selected.isEmpty()) { showError(tr("有多项同名预设，请从候选中选择。")); return true; }
         selected = preset.id;
@@ -126,7 +128,7 @@ bool Workbench::runExactCommand(const QString& input)
         choosePreset(selected);
         return true;
     }
-    if (name == "plan" || name == "ask" || name == "skill-routing" || name == "analysis" ||
+    if (name == "plan" || name == "plan-review" || name == "ask" || name == "skill-routing" || name == "analysis" ||
         name == "team-text" || name == "delegated-review" || name == "material-workflow") {
         showError(tr("当前未提供该 Agent 预设。"));
         return true;
@@ -159,6 +161,7 @@ void Workbench::runCommand(const QString& action)
 
 QString Workbench::presetLabel() const
 {
+    if (preset_ == "plan-review" && !reviewAvailable_) return {};
     for (const auto& entry : presets_) if (entry.id == preset_) return entry.label;
     return {};
 }
@@ -171,7 +174,8 @@ void Workbench::choosePreset(const QString& id)
             showError(tr("该预设不支持当前资料，请先移除本轮资料。"));
             return;
         }
-        if (std::none_of(presets_.cbegin(), presets_.cend(), [&](const auto& entry) { return entry.id == id; })) {
+        if ((id == "plan-review" && !reviewAvailable_) ||
+            std::none_of(presets_.cbegin(), presets_.cend(), [&](const auto& entry) { return entry.id == id; })) {
             showError(tr("该预设已变化，请重新选择。"));
             return;
         }

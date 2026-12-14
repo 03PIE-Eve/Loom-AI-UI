@@ -57,6 +57,7 @@ struct Connections {
     using Reminders = Connection<ports::ReminderSessionPort>;
     using Schedules = Connection<ports::ScheduleSessionPort>;
     using Artifacts = Connection<ports::ReadArtifactSessionPort>;
+    using Reviews = Connection<ports::PlanReviewSessionPort>;
     std::shared_ptr<FilesConnection> files = std::make_shared<FilesConnection>();
     std::shared_ptr<Details> details = std::make_shared<Details>(&Workbench::bindDetails);
     std::shared_ptr<Workflows> workflows = std::make_shared<Workflows>(&Workbench::bindWorkflows);
@@ -65,6 +66,7 @@ struct Connections {
     std::shared_ptr<Reminders> reminders = std::make_shared<Reminders>(&Workbench::bindReminders);
     std::shared_ptr<Schedules> schedules = std::make_shared<Schedules>(&Workbench::bindSchedules);
     std::shared_ptr<Artifacts> artifacts = std::make_shared<Artifacts>(&Workbench::bindReadArtifacts);
+    std::shared_ptr<Reviews> reviews = std::make_shared<Reviews>(&Workbench::bindPlanReviews);
     void bind(Workbench* view)
     {
         files->bind(view->files());
@@ -75,6 +77,7 @@ struct Connections {
         reminders->bind(view);
         schedules->bind(view);
         artifacts->bind(view);
+        reviews->bind(view);
     }
 };
 } // namespace loom::chat
