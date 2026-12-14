@@ -9,6 +9,7 @@ void setGlyph(QPushButton* button, Glyph glyph, const QString& label);
 QString sheet(bool dark);
 bool reduceMotion(const QWidget* widget);
 void revealComposer(QWidget* widget);
+inline constexpr int CurrentOnly = 2;
 QDialog* confirmation(QWidget* owner, const QString& title, const QString& body, const QString& action,
-                      const QPixmap& thumbnail = {});
+                      const QPixmap& thumbnail = {}, bool offerCurrentOnly = false);
 } // namespace loom::chat

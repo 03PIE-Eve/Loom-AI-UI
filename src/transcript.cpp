@@ -116,8 +116,10 @@ public:
             b->setObjectName(id);
             b->setAutoDefault(false);
             actions->addWidget(b);
-            connect(b, &QPushButton::clicked, this, [this, log, allow] {
-                if (action.isEmpty() || !approval->isEnabled()) return;
+            connect(b, &QPushButton::pressed, this, [this, b] { pressedDecision = b; });
+            connect(b, &QPushButton::clicked, this, [this, log, b, allow] {
+                if (pressedDecision != b || action.isEmpty() || !approval->isEnabled()) return;
+                pressedDecision = nullptr;
                 approval->setEnabled(false);
                 log->decision_(run, action, allow);
             });
@@ -197,8 +199,15 @@ public:
         events->setText(timeline.join('\n'));
         const auto next = turn.running && !turn.cancelled && turn.error.isEmpty() && turn.agent && !turn.pendingActionSummary.trimmed().isEmpty()
             ? turn.pendingActionId : QString{};
-        if (next != action) {
+        // A progress update can replace the request between press and release.
+        // Discard that gesture even if the previous request later reappears.
+        if (next != action || approvalSummary != turn.pendingActionSummary ||
+            approvalModel != turn.model || approvalEndpoint != turn.endpoint) {
+            pressedDecision = nullptr;
             action = next;
+            approvalSummary = turn.pendingActionSummary;
+            approvalModel = turn.model;
+            approvalEndpoint = turn.endpoint;
             approval->setEnabled(true);
         }
         approval->setVisible(!action.isEmpty());
@@ -235,6 +244,8 @@ public:
     }
 
     QString run, raw, action;
+    QString approvalSummary, approvalModel, approvalEndpoint;
+    QPushButton* pressedDecision = nullptr;
     bool complete = false;
     Text *prompt, *reply;
     QLabel *status, *material, *metadata, *events, *details, *author;

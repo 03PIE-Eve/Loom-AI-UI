@@ -26,7 +26,7 @@ target_link_libraries(loom_conversation PUBLIC Qt5::Widgets PluginRuntime::Qt Lo
 target_include_directories(loom_conversation PUBLIC src)
 
 plugin_runtime_add_qt_ui_plugin(loom_ai_ui SOURCE src/plugin.cpp
-    MODULE_ID org.loom.ai.ui PLUGIN_ID loom.ai.ui MODULE_VERSION ${PROJECT_VERSION})
+    MODULE_ID org.loom.ai.ui PLUGIN_ID loom.ai.ui MODULE_VERSION ${PROJECT_VERSION} DATA_UNINSTALL)
 target_link_libraries(loom_ai_ui PRIVATE loom_conversation)
 include("${PluginRuntime_DIR}/WorkbenchHostReleaseContract.cmake")
 include("${PluginRuntime_DIR}/PluginRuntimeExtensionRelease.cmake")
@@ -45,7 +45,7 @@ if(BUILD_TESTING)
     find_package(Qt5 5.15.2 EXACT CONFIG REQUIRED COMPONENTS Test)
     add_executable(loom_ai_ui_tests tests/conversation.cpp)
     target_link_libraries(loom_ai_ui_tests PRIVATE loom_conversation Qt5::Test)
-    foreach(group IN ITEMS start_conversation session_history materials agent workflows reminders schedules)
+    foreach(group IN ITEMS start_conversation session_history materials history_consent agent workflows reminders schedules)
         add_test(NAME ui.${group} COMMAND loom_ai_ui_tests ${group})
         set_tests_properties(ui.${group} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 25)
     endforeach()

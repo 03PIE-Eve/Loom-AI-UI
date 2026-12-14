@@ -96,7 +96,7 @@ private:
     void checkStep(QString run, QString step, bool checked);
     void clearAttachment();
     void updateAttachment();
-    void approveAttachment(ports::SubmitIntent intent);
+    void approveScope(ports::SubmitIntent intent);
     void stop();
     void decide(QString run, QString action, bool allow);
     bool canSearch() const;
@@ -179,6 +179,7 @@ private:
     QPointer<QDialog> searchResults_;
     quint64 searchGeneration_ = 0;
     QPointer<QDialog> approval_;
+    QByteArray historyApproval_;
     quint64 attachmentRevision_ = 0;
     ports::ModelRoute route_;
     std::optional<quint64> revision_;

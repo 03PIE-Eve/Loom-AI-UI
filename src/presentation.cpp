@@ -158,7 +158,7 @@ void revealComposer(QWidget* widget)
 }
 
 QDialog* confirmation(QWidget* owner, const QString& title, const QString& body, const QString& action,
-                      const QPixmap& thumbnail)
+                      const QPixmap& thumbnail, bool offerCurrentOnly)
 {
     auto* dialog = new QDialog(owner);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
@@ -190,6 +190,13 @@ QDialog* confirmation(QWidget* owner, const QString& title, const QString& body,
     allow->setObjectName("LoomAiApprove");
     allow->setAutoDefault(false);
     row->addWidget(dismiss);
+    if (offerCurrentOnly) {
+        auto* only = new QPushButton(QDialog::tr("仅发送本轮"), dialog);
+        only->setObjectName("LoomAiCurrentOnly");
+        only->setAutoDefault(false);
+        row->addWidget(only);
+        QObject::connect(only, &QPushButton::clicked, dialog, [dialog] { dialog->done(CurrentOnly); });
+    }
     row->addWidget(allow);
     layout->addLayout(row);
     QObject::connect(dismiss, &QPushButton::clicked, dialog, &QDialog::reject);

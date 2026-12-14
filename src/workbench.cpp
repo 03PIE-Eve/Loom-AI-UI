@@ -439,6 +439,13 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
     const auto previous = selected_;
     const auto key = draftKey();
     const bool scopeChanged = selected_ != snapshot.selectedId || workspace_ != snapshot.selectedWorkspaceId;
+    if (historyApproval_ != snapshot.historyApproval) {
+        historyApproval_ = snapshot.historyApproval;
+        if (approval_) {
+            approval_->reject();
+            if (!scopeChanged) showError(tr("会话历史已变化，请重新核对本轮消息。"));
+        }
+    }
     selected_ = snapshot.selectedId;
     workspace_ = snapshot.selectedWorkspaceId;
     if (scopeChanged) {
@@ -576,7 +583,12 @@ void Workbench::send()
     ports::SubmitIntent intent{selected_, QUuid::createUuid().toString(QUuid::WithoutBraces),
                                editor_->toPlainText().trimmed(), route_, workspace_, file_, image_, agent_, search_,
                                document_, preset_};
-    if (file_ || image_ || search_ || document_) approveAttachment(std::move(intent));
+    // A quoted excerpt authorizes only the chosen selection. The source
+    // answer must not also reach the model via an implicit history prefix.
+    const bool usesHistory = preset_.isEmpty() || preset_ == "plan" || preset_ == "analysis" || preset_ == "user-question";
+    intent.currentOnly = excerpt_.has_value() || search_.has_value() || !usesHistory;
+    if (!intent.currentOnly) intent.historyApproval = historyApproval_;
+    if (file_ || image_ || search_ || document_ || !intent.historyApproval.isEmpty()) approveScope(std::move(intent));
     else submit(std::move(intent));
 }
 

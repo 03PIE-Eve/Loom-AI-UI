@@ -73,7 +73,9 @@ ModelSettings::ModelSettings(QWidget* owner, Models models, Scheduler scheduler,
         credential_->clear();
         credential_->setEnabled(!checked);
     });
+    connect(model_, &QLineEdit::textChanged, this, [this] { image_->setChecked(false); });
     connect(endpoint_, &QLineEdit::textChanged, this, [this] {
+        image_->setChecked(false);
         stopDiscovery();
         const auto entered = model_->text();
         choices_->clear();
@@ -119,9 +121,11 @@ void ModelSettings::discover()
         view->discover_->setEnabled(true);
         if (!result.hasValue()) { view->hint_->setText(QString::fromStdString(result.error().message)); return; }
         const auto entered = view->model_->text();
+        const bool imageEnabled = view->image_->isChecked();
         view->choices_->clear();
         view->choices_->addItems(*names);
         if (!entered.isEmpty()) view->model_->setText(entered);
+        if (view->model_->text() == entered) view->image_->setChecked(imageEnabled);
         view->hint_->setText(names->isEmpty() ? tr("列表为空，可手动输入模型 ID。") :
                              tr("找到 %1 个模型，请选择后保存。").arg(names->size()));
     });

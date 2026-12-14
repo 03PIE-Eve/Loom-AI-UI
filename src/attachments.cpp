@@ -99,30 +99,41 @@ void Workbench::updateAttachment()
                          .replace("&", "&&") + "  ×");
 }
 
-void Workbench::approveAttachment(ports::SubmitIntent intent)
+void Workbench::approveScope(ports::SubmitIntent intent)
 {
-    const auto name = file_ ? file_->relativeFile : image_ ? image_->name : document_ ? document_->name :
-        QDir::toNativeSeparators(QDir(files_->scope().root.path).filePath(search_->relativeDirectory));
+    const bool history = !intent.historyApproval.isEmpty();
+    const auto name = file_ ? file_->relativeFile : image_ ? image_->name : document_ ? document_->name : QString{};
     QPixmap thumbnail;
     if (image_ && thumbnail.loadFromData(image_->bytes))
         thumbnail = thumbnail.scaled(128, 128, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    const auto prompt = search_ ?
-        tr("允许 Agent 在「%1」内请求检索吗？检索和后续读取需逐次批准，批准后的结果将发送给下列模型。\n\n%2\n%3") :
-        tr("是否将「%1」的内容随本轮问题发送给下列模型？\n\n%2\n%3");
-    auto* confirm = confirmation(this, search_ ? tr("确认检索范围") : tr("确认发送本轮资料"),
-        prompt.arg(name, intent.route.model, intent.route.endpoint), tr("确认发送"), thumbnail);
+    QStringList lines;
+    if (search_) {
+        const auto root = QDir::toNativeSeparators(QDir(files_->scope().root.path).filePath(search_->relativeDirectory));
+        lines << tr("允许 Agent 在「%1」内请求检索吗？检索和后续读取需逐次批准，批准后的结果将发送给下列模型。").arg(root);
+    } else if (excerpt_) {
+        lines << tr("仅发送本轮问题和所选回答节录，不附带其他历史内容。");
+    } else if (!name.isEmpty()) {
+        lines << tr("本轮将发送问题和「%1」的内容。").arg(name);
+    }
+    if (history) lines << tr("此前问答可能涉及资料、图片、工作区检索结果或本地工件。"
+                             "是否同时发送历史问答文字及已应用的摘要？其中可能包含原文节录。旧附件和工件保留在本机。");
+    lines << QString{} << intent.route.model << intent.route.endpoint;
+    const auto title = history ? tr("本轮历史范围") : search_ ? tr("确认检索范围") : tr("确认发送本轮资料");
+    auto* confirm = confirmation(this, title, lines.join('\n'), history ? tr("包含历史发送") : tr("确认发送"),
+                                 thumbnail, history);
     approval_ = confirm;
-    confirm->setObjectName("LoomAiApproveAttachment");
+    confirm->setObjectName(history ? "LoomAiHistoryConsent" : "LoomAiApproveAttachment");
     connect(confirm, &QDialog::finished, this,
-            [this, revision = attachmentRevision_, intent = std::move(intent)](int answer) mutable {
+            [this, confirm, history, revision = attachmentRevision_, intent = std::move(intent)](int answer) mutable {
+        if (approval_ != confirm) return;
         approval_.clear();
-        if (answer != QDialog::Accepted) return;
+        if (answer != QDialog::Accepted && !(history && answer == CurrentOnly)) return;
         ports::ModelRoute current;
         const auto read = models_.withService([&current](ports::ModelSettingsPort& models) { current = models.current(); });
         if (!read.hasValue() || revision != attachmentRevision_ || submitting_ || archived_ || !activeRun_.isEmpty()
             || intent.text != editor_->toPlainText().trimmed() || intent.sessionId != selected_
             || intent.workspaceId != workspace_ || intent.agent != agent_ || (intent.agent && !agentAvailable_)
-            || intent.presetId != preset_ || !validExcerpt()
+            || intent.presetId != preset_ || !validExcerpt() || (history && intent.historyApproval != historyApproval_)
             || current.model != intent.route.model
             || current.endpoint != intent.route.endpoint || current.revision != intent.route.revision
             || (intent.search && (!canSearch() || files_->scope().root.identity != intent.search->rootIdentity))
@@ -130,6 +141,10 @@ void Workbench::approveAttachment(ports::SubmitIntent intent)
             refreshModel();
             showError(tr("会话、资料或模型已变化，请重新确认本轮消息。"));
             return;
+        }
+        if (answer == CurrentOnly) {
+            intent.currentOnly = true;
+            intent.historyApproval.clear();
         }
         if (intent.file) {
             intent.file->approvedEndpoint = current.endpoint;
