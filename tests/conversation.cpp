@@ -2117,6 +2117,155 @@ void historyConsent()
     wait();
 }
 
+void textSkills()
+{
+    Scene scene;
+    auto& session = *scene.sessions;
+    auto& state = session.state;
+    const auto v1 = skillPresetId("test.notes", "1.0.0", QString(64, 'a'), "First");
+    const auto v2 = skillPresetId("test.notes", "2.0.0", QString(64, 'b'), "Second");
+    const auto special = skillPresetId(workspaceSearchSkillId, "1.2.3", QString(64, 'c'), "Search");
+    state.agentAvailable = true;
+    state.presets = {{v1, "笔记"}, {v2, "笔记"}, {special, "工作区检索"}, {"skill-routing", "自动选择技能"}};
+    session.publish();
+    QTemporaryDir dir;
+    CHECK(dir.isValid());
+    QFile draft(dir.filePath("draft.md"));
+    CHECK(draft.open(QIODevice::WriteOnly) && draft.write("private draft material") > 0);
+    draft.close();
+    scene.button("LoomAiMore")->click();
+    auto* menu = child<QMenu>(*scene.view, "LoomAiActions");
+    child<QAction>(*menu, "LoomAiAddDocument")->trigger();
+    menu->close();
+    wait();
+    auto* picker = child<QFileDialog>(*scene.view, "LoomAiDocumentPicker");
+    CHECK(QMetaObject::invokeMethod(picker, "fileSelected", Qt::DirectConnection, Q_ARG(QString, draft.fileName())));
+    picker->reject();
+    auto* editor = scene.editor();
+    auto* scope = child<QLabel>(*scene.view, "LoomAiSkillScope");
+    auto* remove = scene.button("LoomAiRemoveAttachment");
+    scene.view->activateWindow();
+    editor->setFocus();
+    wait();
+    editor->insertPlainText("新问题 /test.notes");
+    wait();
+    auto* choices = child<QListWidget>(*scene.view, "LoomAiComposerMenu");
+    CHECK(choices->isVisible() && choices->count() == 2);
+    CHECK(choices->item(1)->data(Qt::UserRole) == "preset:" + v2 && choices->item(1)->text().contains("@2.0.0"));
+    choices->setCurrentRow(1);
+    QTest::keyClick(editor, Qt::Key_Return);
+    wait();
+    CHECK(editor->toPlainText() == "新问题 " && remove->isVisible() && remove->text().contains("draft.md"));
+    CHECK(scope->isVisible() && scope->toolTip() == v2 && scope->textFormat() == Qt::PlainText);
+    CHECK(scope->text().contains("仅发送本轮输入的文字") && scope->text().contains("笔记") &&
+          scope->text().contains("test.notes@2.0.0") && scope->text().contains("保留在草稿"));
+    state.presets[1].id = skillPresetId("test.notes", "2.0.0", QString(64, 'b'), "Changed");
+    session.publish();
+    CHECK(!scene.button("LoomAiSend")->isEnabled() && scope->text().contains("不可用"));
+    state.presets[1].id = v2;
+    session.publish();
+    auto sendText = [&](int count, const QString& preset, const QString& text) {
+        scene.button("LoomAiSend")->click();
+        wait();
+        CHECK(session.submissions.size() == count);
+        const auto& intent = session.submissions.last();
+        CHECK(intent.agent && intent.presetId == preset && intent.text == text && intent.currentOnly);
+        CHECK(!intent.file && !intent.document && !intent.image && !intent.search && intent.historyApproval.isEmpty());
+        CHECK(!scene.view->findChild<QDialog*>("LoomAiApproveAttachment"));
+    };
+    sendText(1, v2, "新问题");
+    SessionTurn accepted{"run", "新问题", "来自技能的回答"};
+    accepted.agent = true;
+    accepted.presetId = v2;
+    state.turns = {accepted};
+    state.selectedId = "A";
+    state.sessions = {{"A", "新会话"}};
+    state.historyApproval = "sensitive-history";
+    session.publish();
+    session.acceptance.resolve();
+    wait();
+    CHECK(editor->toPlainText().isEmpty() && remove->isVisible() && remove->text().contains("draft.md"));
+    session.acceptance = pr::Promise<void>();
+    scene.button("LoomAiMore")->click();
+    menu = child<QMenu>(*scene.view, "LoomAiActions");
+    auto* presets = child<QMenu>(*menu, "LoomAiPresets");
+    for (auto* action : presets->actions()) if (action->data() == "skill-routing") {
+        CHECK(action->isEnabled());
+        action->trigger();
+    }
+    menu->close();
+    wait();
+    CHECK(scope->isVisible() && scope->text().contains("可直接回答") && scope->text().contains("2 项技能"));
+    CHECK(scope->toolTip() == "test.notes@1.0.0\ntest.notes@2.0.0");
+    scene.button("LoomAiShowSkillVersions")->click();
+    auto* versions = child<QPlainTextEdit>(*scene.view, "LoomAiSkillVersions");
+    CHECK(versions->isVisible() && versions->isReadOnly() && versions->toPlainText() == scope->toolTip());
+    editor->setPlainText("自动选择");
+    state.presets.removeFirst();
+    session.publish();
+    CHECK(versions->toPlainText() == "test.notes@2.0.0");
+    const auto only = state.presets.takeFirst();
+    session.publish();
+    CHECK(!scene.button("LoomAiSend")->isEnabled() && !versions->isVisible() && scope->toolTip().isEmpty());
+    state.presets.prepend(only);
+    session.publish();
+    sendText(2, "skill-routing", "自动选择");
+    session.acceptance.resolve();
+    wait();
+    CHECK(editor->toPlainText().isEmpty() && remove->isVisible() && remove->text().contains("draft.md"));
+    scene.button("LoomAiMode")->click();
+    CHECK(!scope->isVisible() && !scene.button("LoomAiShowSkillVersions")->isVisible());
+    editor->setPlainText("恢复直接问答");
+    scene.button("LoomAiSend")->click();
+    wait();
+    CHECK(child<QLabel>(*scene.view, "LoomAiConfirmMessage")->text().contains("draft.md"));
+    CHECK(session.submissions.size() == 2);
+    scene.button("LoomAiReject")->click();
+    wait();
+    state.selectedId = "B";
+    state.turns.clear();
+    session.publish();
+    CHECK(!remove->isVisible());
+}
+
+void textSkillFile()
+{
+    Scene scene;
+    auto& session = *scene.sessions;
+    auto& state = session.state;
+    const auto version = skillPresetId("sample.text", "1.0.0", QString(64, 'f'), "text");
+    state.agentAvailable = true;
+    state.selectedId = "A";
+    state.selectedWorkspaceId = "ws";
+    state.workspaces = {{"ws", "项目", "D:/workspace", "verified"}};
+    state.sessions = {{"A", "历史", "ws"}};
+    state.presets = {{version, "文本"}};
+    auto browser = std::make_shared<BrowserStub>();
+    pr::CancellationSource lifetime;
+    scene.view->files()->mount(*browser, lifetime.token());
+    session.publish();
+    scene.button("LoomAiFiles")->click();
+    wait();
+    browser->callbacks.attachmentSelected(browser->scope.revision, "file.md", QByteArray(64, 'a'));
+    auto* remove = scene.button("LoomAiRemoveAttachment");
+    CHECK(remove->isVisible());
+    scene.editor()->setPlainText("/sample.text");
+    scene.button("LoomAiSend")->click();
+    wait();
+    CHECK(child<QLabel>(*scene.view, "LoomAiSkillScope")->isVisible());
+    scene.editor()->setPlainText("只发文字");
+    scene.button("LoomAiSend")->click();
+    wait();
+    CHECK(session.submissions.size() == 1 && !session.submissions.first().file);
+    session.acceptance.resolve();
+    wait();
+    CHECK(remove->isVisible() && remove->text().contains("file.md"));
+    state.workspaces[0].rootIdentity = "rotated";
+    session.publish();
+    CHECK(!remove->isVisible());
+    scene.view->files()->detach();
+}
+
 void presets()
 {
     Scene scene;
@@ -2249,6 +2398,208 @@ struct DetailStub final : SessionDetailsPort {
         return pr::completedTask();
     }
 };
+
+SessionTurn resultTurn(QString run, QString preset, QString answer)
+{
+    SessionTurn turn{run, "问题-" + run, answer};
+    turn.agent = true;
+    turn.presetId = preset;
+    return turn;
+}
+
+void verifyNoReplay(const SessionsStub& session)
+{
+    CHECK(session.submissions.isEmpty() && session.commands.isEmpty() && session.answers.isEmpty());
+    CHECK(session.cancelRun.isEmpty() && !session.decisions && session.stepId.isEmpty() && !session.searchRequests);
+}
+
+void deliverableCatalog()
+{
+    Scene scene;
+    auto& session = *scene.sessions;
+    auto& state = session.state;
+    state.selectedId = "A";
+    state.sessions = {{"A", "父会话", ""}, {"B", "分支", ""}};
+    state.turns = {{"chat", "普通提问", "普通回答"}, resultTurn("wait", "plan-review", "待批准"),
+                   resultTurn("d", "delegated-review", "委派"), resultTurn("cancel", "plan", "取消"),
+                   resultTurn("error", "team-text", "错误"), resultTurn("live", "material-workflow", "部分回答")};
+    state.turns[3].cancelled = true;
+    state.turns[4].error = "failed";
+    state.turns[5].running = true;
+    session.publish();
+    wait();
+    CHECK(scene.button("LoomAiDeliverables")->isHidden());
+    auto materials = std::make_shared<MaterialStub>();
+    materials->entries = {{"history", "A", "m", "source", "sample.md", QByteArray(64, 'a'), true}};
+    auto provider = scene.services.stage<MaterialPreviewSessionPort>({materialPreviewSessionKey}, materials).value();
+    CHECK(provider.publish().hasValue());
+    scene.view->bindMaterialPreviews(scene.services.find<MaterialPreviewSessionPort>({materialPreviewSessionKey}).value());
+    state.turns.last().running = false;
+    state.turns.last().answer.clear();
+    auto plan = resultTurn("a", "plan-review", "审核后的计划");
+    plan.events = {{"step", "plan_step", "第一步", true}};
+    auto material = resultTurn("m", "material-workflow", "引文摘要");
+    material.materialName = "sample.md";
+    material.references = QStringList{"source"};
+    state.turns += QVector<SessionTurn>{resultTurn("p", "plan", "普通计划"), plan, material,
+        resultTurn("workflow", "workflow-template", "模板报告"), resultTurn("team", "team-text", "集体报告")};
+    session.publish();
+    wait();
+    CHECK(scene.button("LoomAiDeliverables")->isVisible());
+    scene.button("LoomAiDeliverables")->click();
+    wait();
+    auto* list = child<QListWidget>(*scene.view, "LoomAiDeliverableList");
+    auto* query = child<QLineEdit>(*scene.view, "LoomAiDeliverableQuery");
+    QStringList ids;
+    for (int i = 0; i < list->count(); ++i) ids << list->item(i)->data(Qt::UserRole).toString();
+    CHECK(ids == QStringList({"p", "a", "m", "workflow", "team"}));
+    query->setText("没有命中");
+    CHECK(!list->count() && !scene.button("LoomAiPreviewDeliverable")->isEnabled());
+    query->setText("计划");
+    CHECK(list->count() == 2);
+    query->setText("问题-m");
+    CHECK(list->count() == 1 && list->currentItem()->data(Qt::UserRole) == "m");
+    scene.button("LoomAiPreviewDeliverable")->click();
+    wait();
+    const auto text = child<QTextBrowser>(*scene.view, "LoomAiReportContent")->toPlainText();
+    CHECK(text.contains("引文摘要") && text.contains("sample.md") && text.contains("source"));
+    scene.button("LoomAiExportMarkdown")->click();
+    wait();
+    QPointer<QFileDialog> picker = child<QFileDialog>(*scene.view, "LoomAiReportPicker");
+    query->setText("集体报告");
+    wait();
+    CHECK(!picker && !scene.view->findChild<QDialog*>("LoomAiReportPreview"));
+    CHECK(list->count() == 1 && list->currentItem()->data(Qt::UserRole) == "team");
+    scene.button("LoomAiRevealDeliverable")->click();
+    wait();
+    CHECK(!scene.view->findChild<QDialog*>("LoomAiDeliverablesDialog"));
+    const auto* reply = qobject_cast<QTextBrowser*>(scene.view->focusWidget());
+    CHECK(reply && reply->toPlainText() == "集体报告");
+    scene.button("LoomAiDeliverables")->click();
+    scene.button("LoomAiPreviewDeliverable")->click();
+    wait();
+    CHECK(scene.view->findChild<QDialog*>("LoomAiReportPreview"));
+    state.selectedId = "B"; // A branch can retain the original run identifiers.
+    session.publish();
+    wait();
+    CHECK(!scene.view->findChild<QDialog*>("LoomAiDeliverablesDialog"));
+    CHECK(!scene.view->findChild<QDialog*>("LoomAiReportPreview"));
+    CHECK(materials->requests.isEmpty());
+    verifyNoReplay(session);
+    scene.view->bindMaterialPreviews({});
+    (void)provider.retire();
+    (void)provider.release();
+}
+
+void childNavigation()
+{
+    Scene scene;
+    auto& session = *scene.sessions;
+    auto& state = session.state;
+    state.selectedId = "A";
+    state.sessions = {{"A", "很长的父会话标题，允许在较窄的窗口查看", ""}};
+    state.turns = {resultTurn("d", "delegated-review", "委派回答"), resultTurn("t", "team-text", "团队回答")};
+    session.publish();
+    auto details = std::make_shared<DetailStub>();
+    auto provider = scene.services.stage<SessionDetailsPort>({sessionDetailsKey}, details).value();
+    CHECK(provider.publish().hasValue());
+    auto& data = details->state;
+    data.historyId = "H";
+    data.sessionId = "A";
+    data.catalog = state.sessions;
+    data.reports = {
+        {"d", "dc", "delegated-review", "委派问题", "委派结论", "local", "completed", {}},
+        {"t", "tc", "reviewer", "团队问题", "未结算不可见", "local", "board-running", {}},
+        {"t", "ts", "summarizer", "团队问题", {}, "local", "board-pending", {}},
+        {"foreign", "fc", "reviewer", "其他会话", "不可见", "local", "completed", {}}};
+    scene.view->bindDetails(scene.services.find<SessionDetailsPort>({sessionDetailsKey}).value());
+    scene.editor()->setPlainText("保留草稿");
+    wait();
+    CHECK(scene.button("LoomAiChildSessions")->isVisible());
+    scene.button("LoomAiChildSessions")->click();
+    wait();
+    QPointer<QDialog> page = child<QDialog>(*scene.view, "LoomAiChildReports");
+    auto* roles = child<QComboBox>(*page, "LoomAiChildRoles");
+    auto* body = child<QTextBrowser>(*page, "LoomAiChildReportText");
+    auto* prompt = child<QPlainTextEdit>(*page, "LoomAiChildPrompt");
+    CHECK(page->isVisible() && !page->isWindow() && !scene.editor()->isVisible());
+    CHECK(roles->count() == 3 && roles->currentData() == "d" && roles->currentData(Qt::UserRole + 1) == "dc");
+    CHECK(prompt->isReadOnly() && prompt->toPlainText() == "委派问题");
+    CHECK(body->isReadOnly() && body->toPlainText() == "委派结论");
+    scene.button("LoomAiChildExport")->click();
+    wait();
+    CHECK(child<QTextBrowser>(*page, "LoomAiReportContent")->toPlainText().contains("委派结论"));
+    roles->setCurrentIndex(1);
+    wait();
+    CHECK(!page->findChild<QDialog*>("LoomAiReportPreview") && !scene.button("LoomAiChildExport")->isEnabled());
+    CHECK(roles->currentData() == "t" && page->property("childId") == "tc" && body->toPlainText() == "运行中");
+    auto& live = data.reports[1];
+    live.status = "board-completed";
+    details->observer(data);
+    CHECK(page && body->toPlainText().contains("等待团队结算") && !body->toPlainText().contains("不可见"));
+    live.status = "completed";
+    live.report = "最终审核";
+    data.reports[2].status = "failed";
+    data.reports[2].error = "结算失败";
+    details->observer(data);
+    CHECK(page && roles->currentData(Qt::UserRole + 1) == "tc" && body->toPlainText() == "最终审核");
+    roles->setCurrentIndex(2);
+    CHECK(body->toPlainText() == "结算失败" && !scene.button("LoomAiChildExport")->isEnabled());
+    CHECK(scene.button("LoomAiChildParent")->accessibleName().contains("父会话标题"));
+    scene.button("LoomAiChildParent")->click();
+    wait();
+    CHECK(!page && scene.editor()->isVisible() && scene.editor()->toPlainText() == "保留草稿");
+    auto* reply = qobject_cast<QTextBrowser*>(scene.view->focusWidget());
+    CHECK(reply && reply->toPlainText() == "团队回答");
+
+    scene.view->resize(330, 540);
+    scene.button("LoomAiSessionsToggle")->click();
+    wait();
+    CHECK(scene.button("LoomAiSessionsToggle")->isChecked());
+    CHECK(scene.button("LoomAiConversationResults")->isVisible());
+    scene.button("LoomAiConversationResults")->click();
+    auto* menu = child<QMenu>(*scene.view, "LoomAiConversationResultsMenu");
+    child<QAction>(*menu, "LoomAiOpenChildSessions")->trigger();
+    menu->close();
+    wait();
+    page = child<QDialog>(*scene.view, "LoomAiChildReports");
+    CHECK(scene.view->rect().contains(page->geometry()));
+    CHECK(page->rect().contains(scene.button("LoomAiChildParent")->geometry()));
+    CHECK(page->rect().contains(child<QComboBox>(*page, "LoomAiChildRoles")->geometry()));
+    QTest::keyClick(child<QComboBox>(*page, "LoomAiChildRoles"), Qt::Key_Escape);
+    wait();
+    CHECK(!page && scene.button("LoomAiSessionsToggle")->isChecked());
+    reply = qobject_cast<QTextBrowser*>(scene.view->focusWidget());
+    CHECK(reply && reply->toPlainText() == "委派回答");
+
+    state.turns.last().running = true;
+    state.turns.last().answer.clear();
+    session.publish();
+    wait();
+    for (auto* button : scene.view->findChildren<QPushButton*>("LoomAiTurnResource"))
+        if (button->property("runId") == "t") button->click();
+    wait();
+    page = child<QDialog>(*scene.view, "LoomAiChildReports");
+    CHECK(page->property("runId") == "t");
+    scene.button("LoomAiChildParent")->click();
+    wait();
+    const auto* parent = qobject_cast<QTextBrowser*>(scene.view->focusWidget());
+    CHECK(parent && parent->toPlainText() == "问题-t");
+    scene.view->resize(920, 640);
+    wait();
+    scene.button("LoomAiChildSessions")->click();
+    wait();
+    CHECK(scene.view->findChild<QDialog*>("LoomAiChildReports"));
+    details->state.historyId = "another";
+    details->observer(data);
+    wait();
+    CHECK(!scene.view->findChild<QDialog*>("LoomAiChildReports"));
+    scene.view->bindDetails({});
+    CHECK(!scene.button("LoomAiChildSessions")->isVisible());
+    verifyNoReplay(session);
+    (void)provider.retire();
+    (void)provider.release();
+}
 
 void detailViews()
 {
@@ -3550,6 +3901,19 @@ void retry()
     wait();
     CHECK(!consent() && retries->tokens.isEmpty());
     preserved();
+    state.turns[0].agent = retries->offers[0].agent = true;
+    state.turns[0].presetId = retries->offers[0].presetId = "material-workflow";
+    sessions.publish();
+    const auto workflow = open("failed");
+    CHECK(workflow.contains("原资料") && workflow.contains("已批准的读取回执") &&
+          workflow.contains("不会重复已完成的读取") && workflow.contains("仍需单独授权"));
+    scene.button("LoomAiReject")->click();
+    wait();
+    state.turns[0].agent = retries->offers[0].agent = false;
+    state.turns[0].presetId.clear();
+    retries->offers[0].presetId.clear();
+    sessions.publish();
+    preserved();
     for (int n = 0; n < 31; ++n) retries->offers[1].skillChoices.append(QString(255, 'x') + QString::number(n));
     const auto agent = open("cancelled");
     CHECK(agent.contains("自动技能") && agent.contains("skill-routing"));
@@ -3728,6 +4092,8 @@ int main(int argc, char** argv)
         run("directory_references", {directoryReferences});
         run("material_preview", {materialPreview});
         run("workspace_review", {workspaceReview, workspaceReviewConsent, workspaceReviewHistory});
+        run("conversation_results", {deliverableCatalog, childNavigation});
+        run("text_skills", {textSkills, textSkillFile});
         CHECK(ran);
         return 0;
     } catch (const std::exception& e) {

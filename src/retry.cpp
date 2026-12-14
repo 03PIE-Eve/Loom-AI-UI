@@ -95,6 +95,8 @@ void Workbench::retryTurn(const QString& run)
     }
     if (!offer.skillChoices.isEmpty())
         lines << tr("允许自动选择的技能共 %1 项，列表见下方。").arg(offer.skillChoices.size());
+    if (offer.presetId == "material-workflow")
+        lines << tr("将核对原资料和已批准的读取回执。重试不会重复已完成的读取，尚未读取的资料仍需单独授权。");
     if (!offer.attachmentNames.isEmpty())
         lines << (offer.image ? tr("原图片快照  %1") : tr("原材料快照  %1")).arg(offer.attachmentNames.join("、"));
     lines << QString{} << tr("原提问");

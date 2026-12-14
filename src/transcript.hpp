@@ -32,6 +32,8 @@ public:
     bool revealMessage(const QString& session, const QString& run, bool answer, const QString& query,
                        bool simplifyWhitespace = true);
     void navigate(const QString& query);
+    QDialog* previewReport(const QString& session, const QString& run, QWidget* owner);
+    void closeReports();
     void retryDecision(const QString& runId, const QString& actionId);
     void updateResources(const QHash<QString, QString>& types);
     void updateWorkspaceReviews(const QHash<QString, QString>& info);

@@ -1,37 +1,16 @@
 #include "workbench.hpp"
 #include "conversation_diagnostics_dialog.hpp"
-#include "local_markdown_browser.hpp"
-#include "report.hpp"
 #include "sidebar.hpp"
 #include "transcript.hpp"
 
-#include <QComboBox>
 #include <QLabel>
 #include <QMenu>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QVBoxLayout>
-#include <algorithm>
 
 namespace loom::chat {
 namespace {
-QString reportStatus(const QString& status)
-{
-    if (status == "completed") return QObject::tr("已完成");
-    if (status == "cancelled") return QObject::tr("已取消");
-    if (status == "failed") return QObject::tr("失败");
-    if (status == "interrupted") return QObject::tr("已中断");
-    if (status == "running") return QObject::tr("运行中");
-    if (status == "pending") return QObject::tr("等待中");
-    return status;
-}
-
-bool sameReport(const ports::SessionReport& a, const ports::SessionReport& b)
-{
-    return a.runId == b.runId && a.childId == b.childId && a.role == b.role && a.prompt == b.prompt &&
-           a.report == b.report && a.model == b.model && a.status == b.status && a.error == b.error;
-}
-
 QDialog* windowFor(Workbench* owner, const char* id, const QString& title)
 {
     auto* dialog = new QDialog(owner);
@@ -61,7 +40,7 @@ void Workbench::bindDetails(Details source)
     details_ = std::move(source);
     detailState_ = {};
     historyImageRun_.clear();
-    childRun_.clear();
+    closeResults();
     if (!imageSourceRun_.isEmpty()) clearAttachment();
     if (!details_) {
         sidebar_->setCatalog({}, {});
@@ -81,14 +60,11 @@ void Workbench::bindDetails(Details source)
             const bool changed = view->detailState_.historyId != state.historyId ||
                 view->detailState_.sessionId != state.sessionId;
             if (changed) {
+                view->closeResults();
                 ++view->detailGeneration_;
                 view->historyImageRun_.clear();
                 if (view->detailDialog_) view->detailDialog_->reject();
             }
-            if (!view->childRun_.isEmpty() && view->detailDialog_ &&
-                !std::equal(view->detailState_.reports.cbegin(), view->detailState_.reports.cend(),
-                            state.reports.cbegin(), state.reports.cend(), sameReport))
-                view->detailDialog_->reject();
             view->detailState_ = state;
             if (changed) {
                 view->updateMaterials();
@@ -116,12 +92,13 @@ void Workbench::updateResources()
     if (details_ && detailState_.sessionId == selected_) {
         for (auto it = detailState_.imageNames.cbegin(); it != detailState_.imageNames.cend(); ++it)
             types.insert(it.key(), "image");
-        for (const auto& child : detailState_.reports)
+        for (const auto& child : currentChildren())
             types.insert(child.runId, child.role == "delegated-review" ? "delegated" : "team");
     }
     if (workflows_ && workflowState_.sessionId == selected_)
         for (const auto& run : workflowState_.workflows) types.insert(run.identity.owner.runId, "workflow");
     transcript_->updateResources(types);
+    updateResults();
 }
 
 void Workbench::openResource(const QString& run, const QString& type)
@@ -137,6 +114,7 @@ void Workbench::openResource(const QString& run, const QString& type)
 
 void Workbench::addDetailActions(QMenu* menu)
 {
+    addResultActions(menu);
     if (!details_ || selected_.isEmpty() || selected_ != detailState_.sessionId) return;
     menu->addAction(tr("会话统计与诊断…"), this, &Workbench::openStatistics)->setObjectName("LoomAiStatistics");
 }
@@ -232,46 +210,4 @@ void Workbench::openHistoryImage(const QString& run)
     });
 }
 
-void Workbench::openChildren(const QString& run)
-{
-    if (detailDialog_) return;
-    QVector<ports::SessionReport> reports;
-    for (const auto& child : detailState_.reports) if (child.runId == run) reports.append(child);
-    if (reports.isEmpty()) return;
-    auto* dialog = windowFor(this, "LoomAiChildReports", tr("子任务报告"));
-    detailDialog_ = dialog;
-    childRun_ = run;
-    dialog->resize(575, 490);
-    auto* stack = new QVBoxLayout(dialog);
-    auto* roles = new QComboBox(dialog);
-    roles->setObjectName("LoomAiChildRoles");
-    for (const auto& child : reports) {
-        const auto label = child.role == "reviewer" ? tr("审核") : child.role == "summarizer" ? tr("总结") : tr("委派审核");
-        roles->addItem(label + " · " + reportStatus(child.status));
-    }
-    stack->addWidget(roles);
-    auto* body = new LocalMarkdownBrowser(dialog);
-    body->setObjectName("LoomAiChildReportText");
-    auto* info = line(dialog, {});
-    stack->addWidget(info);
-    stack->addWidget(body, 1);
-    auto* save = new QPushButton(tr("预览或导出报告…"), dialog);
-    save->setObjectName("LoomAiChildExport");
-    stack->addWidget(save);
-    auto display = [roles, reports, info, body, save] {
-        const auto& record = reports.at(roles->currentIndex());
-        info->setText(tr("%1\n%2").arg(record.model, record.prompt));
-        if (!record.report.isEmpty()) body->showMarkdown(record.report);
-        else body->setPlainText(record.error.isEmpty() ? reportStatus(record.status) : record.error);
-        save->setEnabled(!record.report.trimmed().isEmpty());
-    };
-    connect(roles, qOverload<int>(&QComboBox::currentIndexChanged), dialog, display);
-    connect(save, &QPushButton::clicked, dialog, [dialog, roles, reports] {
-        auto* report = new Report(dialog, reports.at(roles->currentIndex()).report, {});
-        report->open();
-    });
-    connect(dialog, &QDialog::finished, this, [this] { childRun_.clear(); });
-    display();
-    dialog->open();
-}
 } // namespace loom::chat

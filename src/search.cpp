@@ -40,7 +40,7 @@ bool Workbench::currentSearchSkill(const ports::SubmitIntent& intent, const QStr
 
 QString Workbench::displayPreset(const ports::AgentPreset& preset)
 {
-    if (!ports::isWorkspaceSearchSkillPreset(preset.id)) return preset.label;
+    if (!ports::isSkillPreset(preset.id)) return preset.label;
     return tr("%1 · %2").arg(preset.label, ports::skillRouteName(preset.id));
 }
 
