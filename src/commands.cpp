@@ -5,6 +5,8 @@
 
 #include <QPlainTextEdit>
 #include <QDialog>
+#include <QLabel>
+#include <QPushButton>
 #include <QVBoxLayout>
 #include <loom_ai/skill_routing.hpp>
 #include <QSet>
@@ -51,10 +53,11 @@ void Workbench::installCompletions(QVBoxLayout* stack)
                     if (preset.id == "plan-review" && !reviewAvailable_) continue;
                     const bool skill = ports::isWorkspaceSearchSkillPreset(preset.id);
                     if (skill ? searchToolGeneration().isEmpty() : search_.has_value()) continue;
-                    if ((file_ || document_) && preset.id != "material-workflow") continue;
+                    if ((file_ || document_) && preset.id != "material-workflow" && !textSkill(preset.id)) continue;
                     const auto command = commandName(preset.id);
                     if (command.isEmpty()) continue;
-                    options.append({"preset:" + preset.id, "/" + command + "　" + preset.label});
+                    const auto label = skill ? preset.label : displayPreset(preset);
+                    options.append({"preset:" + preset.id, "/" + command + "　" + label});
                 }
             }
         } else {
@@ -118,7 +121,8 @@ bool Workbench::runExactCommand(const QString& input)
         if (ports::isWorkspaceSearchSkillPreset(preset.id)) {
             if (input.mid(1) != commandName(preset.id) && name != ports::workspaceSearchSkillId) continue;
             if (searchToolGeneration().isEmpty()) continue;
-        } else if (name != commandName(preset.id).toLower()) continue;
+        } else if (name != commandName(preset.id).toLower() &&
+                   !(ports::isSkillPreset(preset.id) && input.mid(1) == ports::skillRouteName(preset.id))) continue;
         if (!selected.isEmpty()) { showError(tr("有多项同名预设，请从候选中选择。")); return true; }
         selected = preset.id;
     }
@@ -171,12 +175,51 @@ QString Workbench::presetLabel() const
     return {};
 }
 
+bool Workbench::textSkill(const QString& preset)
+{
+    return preset == "skill-routing" ||
+        (ports::isSkillPreset(preset) && !ports::isWorkspaceSearchSkillPreset(preset));
+}
+
+bool Workbench::updateSkillScope(const QString& presetLabel)
+{
+    const bool active = agent_ && textSkill(preset_);
+    skillScope_->setVisible(active);
+    const bool routing = active && preset_ == "skill-routing";
+    QStringList versions;
+    if (routing && agentAvailable_ && !presetLabel.isEmpty()) {
+        for (const auto& item : presets_) {
+            if (!ports::isSkillPreset(item.id) || ports::isWorkspaceSearchSkillPreset(item.id)) continue;
+            const auto name = ports::skillRouteName(item.id);
+            if (versions.contains(name) || versions.size() >= ports::maxSkillRouteChoices) {
+                versions.clear();
+                break;
+            }
+            versions.append(name);
+        }
+    }
+    const auto list = versions.join('\n');
+    if (skillVersions_->toPlainText() != list) skillVersions_->setPlainText(list);
+    if (versions.isEmpty()) skillChoices_->setChecked(false);
+    skillChoices_->setVisible(!versions.isEmpty());
+    if (!active) return true;
+    const bool valid = agentAvailable_ && !presetLabel.isEmpty() && (!routing || !versions.isEmpty());
+    QString message;
+    if (!valid) message = tr("技能已不可用，请重新选择技能或切换为直接问答。");
+    else if (routing) message = tr("仅发送本轮输入的文字。模型可直接回答，或从 %1 项技能中选择一项。").arg(versions.size());
+    else message = tr("仅发送本轮输入的文字 · %1").arg(presetLabel);
+    if (valid) message += file_ || document_ ? tr("  资料保留在草稿，不附加资料和历史。") : tr("  不附加历史。");
+    skillScope_->setText(message);
+    skillScope_->setToolTip(routing ? list : preset_);
+    return valid;
+}
+
 void Workbench::choosePreset(const QString& id)
 {
     if (submitting_ || archived_ || !agentAvailable_ || approval_ || image_ || readDraft_) return;
     if (!id.isEmpty()) {
         const bool skill = ports::isWorkspaceSearchSkillPreset(id);
-        if ((search_ && !skill) || ((file_ || document_) && id != "material-workflow")) {
+        if ((search_ && !skill) || ((file_ || document_) && id != "material-workflow" && !textSkill(id))) {
             showError(tr("该预设不支持当前资料，请先移除本轮资料。"));
             return;
         }

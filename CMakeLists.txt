@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LoomAiUi VERSION 0.10.0 LANGUAGES CXX)
+project(LoomAiUi VERSION 0.11.0 LANGUAGES CXX)
 if(MSVC AND PLUGIN_RUNTIME_MSVC_SHOWINCLUDES_PREFIX)
     set(CMAKE_CL_SHOWINCLUDES_PREFIX "${PLUGIN_RUNTIME_MSVC_SHOWINCLUDES_PREFIX}")
 endif()
@@ -21,7 +21,7 @@ add_library(loom_conversation STATIC
     src/plan_checklist.cpp src/user_question_card.cpp src/questions.cpp src/documents.cpp
     src/catalog_order.cpp src/catalog_settings.cpp src/conversation_diagnostics_dialog.cpp
     src/history_search.cpp src/retry.cpp
-    src/details.cpp src/workflows.cpp src/goals.cpp src/title_settings.cpp src/auto_compaction.cpp
+    src/details.cpp src/conversation_results.cpp src/workflows.cpp src/goals.cpp src/title_settings.cpp src/auto_compaction.cpp
     src/reminders.cpp src/reminder_dialog.cpp src/reminder_schedule_editor.cpp
     src/scheduled_workflow_dialog.cpp src/schedules.cpp src/read_artifacts.cpp)
 target_sources(loom_conversation PRIVATE src/plan_review.cpp)
@@ -43,7 +43,7 @@ if(BUILD_TESTING)
     set_tests_properties(ui.history_search PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 25)
     add_executable(loom_ai_ui_tests tests/conversation.cpp)
     target_link_libraries(loom_ai_ui_tests PRIVATE loom_conversation Qt5::Test)
-    foreach(group IN ITEMS start_conversation session_history materials history_consent agent workflows reminders schedules read_artifacts plan_review retry auto_compaction search_skill directory_references material_preview workspace_review)
+    foreach(group IN ITEMS start_conversation session_history materials history_consent agent workflows reminders schedules read_artifacts plan_review retry auto_compaction search_skill directory_references material_preview workspace_review conversation_results text_skills)
         add_test(NAME ui.${group} COMMAND loom_ai_ui_tests ${group})
         set_tests_properties(ui.${group} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 25)
     endforeach()

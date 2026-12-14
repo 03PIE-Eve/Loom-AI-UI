@@ -62,12 +62,13 @@ bool Workbench::canOpenGoal() const
 void Workbench::updateGoalButton()
 {
     const auto& state = goalState_;
-    const int edge = scopeSearch_->isHidden() ? directory_->x() : scopeSearch_->x();
     const int left = toggle_->x() + toggle_->width() + 6;
+    const bool active = goals_ && !state.goalId.isEmpty() && selected_ == state.sessionId &&
+                        workspace_ == state.workspaceId;
+    const int edge = layoutResults(left + (active ? 67 : 0), scopeSearch_->isHidden() ? directory_->x() : scopeSearch_->x());
     const int space = edge - left - 4;
     // Keep an active goal reachable while the composer is busy.
-    const bool show = goals_ && !state.goalId.isEmpty() && selected_ == state.sessionId &&
-                      workspace_ == state.workspaceId && space >= 63;
+    const bool show = active && space >= 63;
     goalButton_->setVisible(show);
     if (!show) return;
     const auto text = tr("目标 · %1/%2").arg(state.admittedRounds).arg(state.roundLimit);

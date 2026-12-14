@@ -191,6 +191,7 @@ public:
         connect(original, &QPushButton::clicked, this, [this, log] { log->resource_(run, "read-artifact"); });
         resource = new QPushButton(this);
         resource->setObjectName("LoomAiTurnResource");
+        resource->setProperty("runId", run);
         resource->setProperty("inlineAction", true);
         resource->setCursor(Qt::PointingHandCursor);
         resource->hide();
@@ -221,20 +222,24 @@ public:
             log->branch_(id, runId);
         });
         connect(copy, &QPushButton::clicked, this, [this] { QApplication::clipboard()->setText(raw); });
-        connect(report, &QPushButton::clicked, this, [this] {
-            if (!complete || raw.isEmpty() || preview) return;
-            auto names = references;
-            for (auto& id : names) {
-                for (const auto& entry : sources) {
-                    if (!activeCitations.contains(id) || entry.materialId != id) continue;
-                    id = entry.name + " · " + id;
-                    break;
-                }
-            }
-            preview = new Report(this, raw, names);
-            preview->open();
-        });
+        connect(report, &QPushButton::clicked, this, [this] { showReport(this); });
         refresh(turn);
+    }
+
+    QDialog* showReport(QWidget* owner)
+    {
+        if (!complete || raw.isEmpty() || preview) return nullptr;
+        auto names = references;
+        for (auto& id : names) {
+            for (const auto& entry : sources) {
+                if (!activeCitations.contains(id) || entry.materialId != id) continue;
+                id = entry.name + " · " + id;
+                break;
+            }
+        }
+        preview = new Report(owner, raw, names);
+        preview->open();
+        return preview;
     }
 
     void refresh(const loom_ai::ports::SessionTurn& turn)
@@ -586,6 +591,18 @@ bool Transcript::revealMessage(const QString& session, const QString& run, bool 
         return true;
     }
     return false;
+}
+
+QDialog* Transcript::previewReport(const QString& session, const QString& run, QWidget* owner)
+{
+    if (session.isEmpty() || session_ != session) return nullptr;
+    for (auto* row : rows_) if (row->run == run) return row->showReport(owner);
+    return nullptr;
+}
+
+void Transcript::closeReports()
+{
+    for (auto* row : rows_) if (row->preview) row->preview->reject();
 }
 
 void Transcript::navigate(const QString& query)

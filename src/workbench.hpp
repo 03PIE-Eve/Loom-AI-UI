@@ -99,6 +99,8 @@ private:
     friend class Files;
     friend class ReminderController;
     void buildComposer();
+    static bool textSkill(const QString& preset);
+    bool updateSkillScope(const QString& presetLabel);
     void installCompletions(QVBoxLayout* stack);
     void runCommand(const QString& action);
     bool runExactCommand(const QString& input);
@@ -188,7 +190,15 @@ private:
     void updateResources();
     void openStatistics();
     void openHistoryImage(const QString& run);
-    void openChildren(const QString& run);
+    void buildResults();
+    void updateResults();
+    void closeResults();
+    int layoutResults(int left, int right);
+    void addResultActions(QMenu*);
+    void openDeliverables();
+    void openChildren(const QString& run = {});
+    QVector<ports::SessionReport> currentChildren() const;
+    void revealParent(const QString& run);
     void openResource(const QString& run, const QString& type);
     void launchWorkflow();
     void openWorkflow(const QString& run);
@@ -224,7 +234,10 @@ private:
     ports::SessionDetailsSnapshot detailState_;
     ports::WorkflowSessionSnapshot workflowState_;
     QPointer<QDialog> detailDialog_, workflowDialog_, workflowEditor_;
-    QString historyImageRun_, historyImageName_, childRun_, imageSourceRun_;
+    QString historyImageRun_, historyImageName_, imageSourceRun_;
+    QPointer<QDialog> childPage_, deliverablesDialog_;
+    QPushButton *deliverables_ = nullptr, *childSessions_ = nullptr, *results_ = nullptr;
+    bool offersDeliverables_ = false, offersChildren_ = false;
     QString workflowRun_;
     quint64 detailGeneration_ = 0, workflowGeneration_ = 0;
     bool workflowPending_ = false;
@@ -320,6 +333,9 @@ private:
     ComposerMenu* completions_ = nullptr;
     UserQuestionCard* questions_ = nullptr;
     QLabel* error_ = nullptr;
+    QLabel* skillScope_ = nullptr;
+    QPushButton* skillChoices_ = nullptr;
+    QPlainTextEdit* skillVersions_ = nullptr;
     QPushButton* attachment_ = nullptr;
     QPushButton *model_ = nullptr, *send_ = nullptr, *stop_ = nullptr;
     QPointer<ModelSettings> settings_;

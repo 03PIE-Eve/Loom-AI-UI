@@ -126,6 +126,7 @@ Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Sche
     goalButton_->setFixedHeight(28);
     goalButton_->hide();
     connect(goalButton_, &QPushButton::clicked, this, &Workbench::openGoal);
+    buildResults();
     slide_ = new QVariantAnimation(this);
     slide_->setDuration(380);
     slide_->setEasingCurve(QEasingCurve::OutCubic);
@@ -165,6 +166,7 @@ Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Sche
 
 Workbench::~Workbench()
 {
+    closeResults();
     revokeFileReview();
     closeFileReview();
     invalidateDirectories();
@@ -199,6 +201,27 @@ void Workbench::buildComposer()
         clearAttachment();
     });
     stack->addWidget(attachment_);
+    skillScope_ = new QLabel(composer_);
+    skillScope_->setObjectName("LoomAiSkillScope");
+    skillScope_->setTextFormat(Qt::PlainText);
+    skillScope_->setWordWrap(true);
+    skillScope_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    skillScope_->hide();
+    stack->addWidget(skillScope_);
+    skillChoices_ = new QPushButton(tr("可选技能版本"), composer_);
+    skillChoices_->setObjectName("LoomAiShowSkillVersions");
+    skillChoices_->setProperty("inlineAction", true);
+    skillChoices_->setCheckable(true);
+    skillChoices_->hide();
+    stack->addWidget(skillChoices_, 0, Qt::AlignLeft);
+    skillVersions_ = new QPlainTextEdit(composer_);
+    skillVersions_->setObjectName("LoomAiSkillVersions");
+    skillVersions_->setAccessibleName(skillChoices_->text());
+    skillVersions_->setReadOnly(true);
+    skillVersions_->setFixedHeight(76);
+    skillVersions_->hide();
+    stack->addWidget(skillVersions_);
+    connect(skillChoices_, &QPushButton::toggled, skillVersions_, &QWidget::setVisible);
     editor_ = new Editor(composer_, [this] { send(); });
     installDirectoryTracking();
     installCompletions(stack);
@@ -253,7 +276,7 @@ void Workbench::buildComposer()
                     action->setToolTip(item.id);
                 }
                 action->setData(item.id);
-                action->setEnabled((item.id == "material-workflow" || (!file_ && !document_)) &&
+                action->setEnabled((item.id == "material-workflow" || textSkill(item.id) || (!file_ && !document_)) &&
                                    !image_ && !readDraft_ && (skill || !search_) && !submitting_ && !archived_);
                 action->setCheckable(true);
                 action->setChecked(preset_ == item.id);
@@ -320,6 +343,7 @@ void Workbench::showEvent(QShowEvent* event)
 
 void Workbench::hideEvent(QHideEvent* event)
 {
+    closeResults();
     revokeFileReview();
     closeFileReview();
     invalidateDirectories();
@@ -360,9 +384,14 @@ void Workbench::layoutContent()
     updateGoalButton();
     const int left = 14 + occupied;
     const int available = qMax(1, width() - left - 14 - right);
-    column_->setVisible(!right || width() >= 655);
+    const bool showColumn = !right || width() >= 655;
+    column_->setVisible(!childPage_ && showColumn);
     const int span = qMin(590, available);
     column_->setGeometry(left + (available - span) / 2, 44, span, qMax(1, height() - 53));
+    if (childPage_) {
+        childPage_->setGeometry(column_->geometry());
+        childPage_->setVisible(showColumn);
+    }
     const auto title = route_.model.isEmpty() ? tr("选择模型") : route_.model;
     const auto modeSpace = mode_->isHidden() ? 0 : mode_->width() + 5;
     model_->setText(model_->fontMetrics().elidedText(title, Qt::ElideMiddle, qBound(20, span - 120 - modeSpace, 238)));
@@ -389,6 +418,7 @@ void Workbench::setSidebar(bool open, bool animate)
 
 void Workbench::navigate()
 {
+    if (childPage_) childPage_->reject();
     if (turns_.isEmpty()) { setSidebar(true, false); sidebar_->focusSearch(); return; }
     files_->hidePanel();
     transcript_->navigate(sidebar_->query());
@@ -493,6 +523,13 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
     const bool wasArchived = archived_;
     const auto key = draftKey();
     const bool scopeChanged = selected_ != snapshot.selectedId || workspace_ != snapshot.selectedWorkspaceId;
+    // Session assigns the first turn its conversation before acknowledging the submit.
+    // Preserve unsent text attachments only across that same admission.
+    const bool firstSkill = submitting_ && selected_.isEmpty() && !snapshot.selectedId.isEmpty() &&
+        workspace_ == snapshot.selectedWorkspaceId && (file_ || document_) && !excerpt_ &&
+        agent_ && textSkill(preset_) && snapshot.turns.size() == 1 &&
+        snapshot.turns.first().agent && snapshot.turns.first().presetId == preset_ &&
+        snapshot.turns.first().prompt == editor_->toPlainText().trimmed();
     if (historyApproval_ != snapshot.historyApproval) {
         historyApproval_ = snapshot.historyApproval;
         if (approval_) {
@@ -503,6 +540,7 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
     selected_ = snapshot.selectedId;
     workspace_ = snapshot.selectedWorkspaceId;
     if (scopeChanged) {
+        closeResults();
         revokeFileReview();
         closeFileReview();
         invalidateDirectories();
@@ -517,7 +555,7 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
         if (goalEditor_) goalEditor_->reject();
         if (reminderDialog_) reminderDialog_->reject();
         if (scheduleDialog_) scheduleDialog_->reject();
-        clearAttachment();
+        if (!firstSkill) clearAttachment();
     }
     if (key != draftKey()) {
         drafts_.insert(key, {editor_->toPlainText(), std::move(mentions_)});
@@ -531,6 +569,7 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
     for (const auto& row : snapshot.sessions)
         if (row.id == selected_) { archived_ = row.archived; break; }
     if (archived_ != wasArchived) {
+        closeResults();
         revokeFileReview();
         closeFileReview();
         invalidateDirectories();
@@ -598,7 +637,8 @@ void Workbench::updateActions()
     refreshFileReview();
     send_->setVisible(!running && !verifying);
     const auto presetLabelText = presetLabel();
-    const bool validMode = !agent_ || (agentAvailable_ && (preset_.isEmpty() || !presetLabelText.isEmpty()));
+    const bool validMode = updateSkillScope(presetLabelText) &&
+        (!agent_ || (agentAvailable_ && (preset_.isEmpty() || !presetLabelText.isEmpty())));
     send_->setEnabled(subscription_ && !submitting_ && !archived_ && validMode && !questions_->ownsComposer() &&
                       (!search_ || canSearch()) && !editor_->toPlainText().trimmed().isEmpty());
     stop_->setVisible(running || verifying);
@@ -679,8 +719,19 @@ void Workbench::send()
     }
     if (route_.model.trimmed().isEmpty() || route_.endpoint.trimmed().isEmpty()) { openSettings(); return; }
     ports::SubmitIntent intent{selected_, QUuid::createUuid().toString(QUuid::WithoutBraces),
-                               editor_->toPlainText().trimmed(), route_, workspace_, file_, image_, agent_, search_,
-                               document_, preset_};
+                               editor_->toPlainText().trimmed(), route_, workspace_};
+    intent.agent = agent_;
+    intent.presetId = preset_;
+    if (textSkill(preset_)) {
+        if (!agent_ || image_ || readDraft_ || search_) return;
+        intent.currentOnly = true;
+        submit(std::move(intent));
+        return;
+    }
+    intent.file = file_;
+    intent.image = image_;
+    intent.search = search_;
+    intent.document = document_;
     // A quoted excerpt authorizes only the chosen selection. The source
     // answer must not also reach the model via an implicit history prefix.
     const bool usesHistory = preset_.isEmpty() || preset_ == "plan" || preset_ == "plan-review" ||
@@ -709,6 +760,7 @@ void Workbench::submit(ports::SubmitIntent intent, QString generation)
     showError({});
     updateActions();
     const bool read = readDraft_.has_value();
+    const bool keepDraft = textSkill(intent.presetId);
     const auto task = review ?
         workspaceReviews_->invoke([intent, grant = *review, directories, token = pendingScope_->token()](ports::WorkspaceReviewSessionPort& port) {
             return port.submitWithReview(intent, grant, directories, token);
@@ -722,7 +774,7 @@ void Workbench::submit(ports::SubmitIntent intent, QString generation)
         readArtifacts_->invoke([intent, selection = readDraft_->selection](ports::ReadArtifactSessionPort& port) {
             return port.submitReadExcerpt(intent, selection);
         }) : sessions_.invoke([intent](ports::SessionPort& port) { return port.submit(intent); });
-    task.thenOn(scheduler_, [view = QPointer<Workbench>(this), origin, read, skill, reviewed = review.has_value()](const pr::Result<void>& result) {
+    task.thenOn(scheduler_, [view = QPointer<Workbench>(this), origin, read, skill, keepDraft, reviewed = review.has_value()](const pr::Result<void>& result) {
             if (!view) return;
             const bool scoped = view->pendingScope_.has_value();
             view->pendingScope_.reset();
@@ -737,7 +789,7 @@ void Workbench::submit(ports::SubmitIntent intent, QString generation)
                 view->drafts_.remove(origin);
                 if (view->draftKey() == origin) {
                     view->editor_->clear();
-                    view->clearAttachment();
+                    if (!keepDraft) view->clearAttachment();
                 }
             }
             view->updateActions();
