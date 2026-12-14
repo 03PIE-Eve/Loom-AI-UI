@@ -1,6 +1,7 @@
 #pragma once
 #include "workbench.hpp"
 #include <QFrame>
+#include <QSet>
 
 class QLineEdit;
 class QListWidget;
@@ -18,7 +19,12 @@ public:
     void createSession();
     void createWorkspace();
     QString query() const;
+    void resetCatalog();
 private:
+    enum class Layout { Flat, Workspace, Tree };
+    void setManual(bool manual);
+    void sortSessions(const QString& source, const QString& target, bool before);
+    void activate(QListWidgetItem* item);
     void populate();
     void contextMenu(const ports::SessionRow& row, QPoint global);
     void manage();
@@ -29,6 +35,11 @@ private:
     QVector<ports::SessionRow> rows_;
     QVector<ports::SessionWorkspace> workspaces_;
     QString selected_, workspace_;
+    Layout mode_ = Layout::Workspace;
+    QSet<QString> collapsed_;
+    QStringList order_;
+    std::optional<QString> filter_;
+    bool manual_ = false;
     bool archived_ = false;
     QLineEdit* search_ = nullptr;
     QListWidget* list_ = nullptr;

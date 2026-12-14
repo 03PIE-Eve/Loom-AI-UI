@@ -33,14 +33,14 @@ std::optional<ports::SessionImage> readImage(const QString& path)
 
 void Workbench::chooseImage()
 {
-    if (archived_ || submitting_ || !route_.imageInputEnabled) return;
+    if (archived_ || submitting_ || agent_ || !route_.imageInputEnabled) return;
     auto* picker = new QFileDialog(this, tr("选择本轮图片"));
     picker->setObjectName("LoomAiImagePicker");
     picker->setFileMode(QFileDialog::ExistingFile);
     picker->setNameFilter(tr("图片 (*.png *.jpg *.jpeg)"));
     picker->setAttribute(Qt::WA_DeleteOnClose);
     connect(picker, &QFileDialog::fileSelected, this, [this, revision = attachmentRevision_](const QString& path) {
-        if (revision != attachmentRevision_ || archived_ || submitting_ || !route_.imageInputEnabled) return;
+        if (revision != attachmentRevision_ || archived_ || submitting_ || agent_ || !route_.imageInputEnabled) return;
         const auto image = readImage(path);
         if (!image) {
             showError(tr("无法添加图片。请选择 PNG 或 JPEG，最多 4 MiB、单边 4096 像素、总计 8 百万像素。"));
@@ -49,6 +49,7 @@ void Workbench::chooseImage()
         clearAttachment();
         image_ = image;
         updateAttachment();
+        updateActions();
         showError({});
         editor_->setFocus();
     });
@@ -78,6 +79,7 @@ void Workbench::clearAttachment()
     image_.reset();
     file_.reset();
     updateAttachment();
+    updateActions();
 }
 
 void Workbench::updateAttachment()
@@ -109,7 +111,8 @@ void Workbench::approveAttachment(ports::SubmitIntent intent)
         const auto read = models_.withService([&current](ports::ModelSettingsPort& models) { current = models.current(); });
         if (!read.hasValue() || revision != attachmentRevision_ || submitting_ || archived_ || !activeRun_.isEmpty()
             || intent.text != editor_->toPlainText().trimmed() || intent.sessionId != selected_
-            || intent.workspaceId != workspace_ || current.model != intent.route.model
+            || intent.workspaceId != workspace_ || intent.agent != agent_ || (intent.agent && !agentAvailable_)
+            || current.model != intent.route.model
             || current.endpoint != intent.route.endpoint || current.revision != intent.route.revision
             || (intent.image && !current.imageInputEnabled) || (intent.file && !files_->available())) {
             refreshModel();

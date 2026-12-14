@@ -202,7 +202,7 @@ QString sheet(bool dark)
 {
     // Scope the visual rules to this view. Native dialogs retain platform chrome.
     return QStringLiteral(R"(
-        QFrame#LoomAiComposerCard, QFrame#LoomAiSidebar, QFrame#LoomAiMessage {
+        QFrame#LoomAiComposerCard, QFrame#LoomAiSidebar, QFrame#LoomAiMessage, QFrame#LoomAiToolApproval {
             background-color:%1; border:1px solid %2; border-radius:13px;
         }
         QFrame#LoomAiMessage { border-radius:10px; }
@@ -215,6 +215,11 @@ QString sheet(bool dark)
         QPushButton#LoomAiSend, QPushButton#LoomAiStop { background:%2; border-radius:15px; }
         QPushButton#LoomAiSend:disabled { background:%4; }
         QPushButton#LoomAiModel, QPushButton#LoomAiRemoveAttachment { padding:1px 7px; border-radius:13px; border-color:%2; }
+        QPushButton#LoomAiMode { padding:1px 4px; }
+        QPushButton#LoomAiMode:checked { color:%5; }
+        QFrame#LoomAiToolApproval QLabel { color:%3; }
+        QFrame#LoomAiToolApproval QPushButton { padding:4px 6px; border:1px solid %2; border-radius:6px; color:%3; }
+        QPushButton#LoomAiAllowTool:enabled { background:%5; color:white; }
         QPushButton#LoomAiModel:hover, QPushButton#LoomAiSend:hover, QPushButton#LoomAiStop:hover { border-color:%5; }
         QPlainTextEdit#LoomAiComposer, QLineEdit#LoomAiSessionQuery, QListWidget#LoomAiSessions,
         QTextBrowser#LoomAiPrompt, QTextBrowser#LoomAiReply {

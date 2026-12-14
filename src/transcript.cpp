@@ -1,41 +1,29 @@
 #include "transcript.hpp"
 #include "presentation.hpp"
+#include "local_markdown_browser.hpp"
+#include "report.hpp"
 
 #include <QAbstractTextDocumentLayout>
 #include <QApplication>
 #include <QClipboard>
 #include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
 #include <QScrollBar>
 #include <QTextBrowser>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QtMath>
+#include <algorithm>
 
 namespace loom::chat {
 namespace {
-// Returning a valid empty image prevents Qt from loading remote or local image URLs as a fallback.
-class LocalDocument final : public QTextDocument {
+class Text final : public LocalMarkdownBrowser {
 public:
-    using QTextDocument::QTextDocument;
-protected:
-    QVariant loadResource(int type, const QUrl&) override
-    {
-        if (type != QTextDocument::ImageResource) return {};
-        QImage empty(1, 1, QImage::Format_ARGB32_Premultiplied);
-        empty.fill(Qt::transparent);
-        return empty;
-    }
-};
-
-class Text final : public QTextBrowser {
-public:
-    Text(QWidget* parent, const char* id) : QTextBrowser(parent)
+    Text(QWidget* parent, const char* id) : LocalMarkdownBrowser(parent)
     {
         setObjectName(id);
-        setDocument(new LocalDocument(this));
         setFrameShape(QFrame::NoFrame);
-        setOpenLinks(false);
-        setOpenExternalLinks(false);
         setAcceptRichText(false);
         setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -47,9 +35,7 @@ public:
     }
     void answer(const QString& text, bool completed)
     {
-        if (completed)
-            document()->setMarkdown(text, QTextDocument::MarkdownFeatures(QTextDocument::MarkdownDialectGitHub)
-                                       | QTextDocument::MarkdownNoHTML);
+        if (completed) showMarkdown(text);
         else setPlainText(text);
     }
     bool highlight(const QString& query)
@@ -83,19 +69,69 @@ public:
         prompt->setPlainText(turn.prompt);
         stack->addWidget(caption(this, tr("你")));
         stack->addWidget(prompt);
+        material = caption(this, {});
+        material->setWordWrap(true);
+        stack->addWidget(material);
         auto* header = new QHBoxLayout;
         header->setSpacing(3);
-        header->addWidget(caption(this, tr("助手")));
+        author = caption(this, {});
+        header->addWidget(author);
         header->addStretch();
+        report = iconButton(this, "LoomAiReport", tr("查看报告或导出 Markdown、PDF"), Glyph::Export);
         branch = iconButton(this, "LoomAiBranch", tr("从此处创建分支"), Glyph::Branch);
         copy = iconButton(this, "LoomAiCopy", tr("复制回答"), Glyph::Copy);
+        report->setFixedSize(24, 24);
         branch->setFixedSize(24, 24);
         copy->setFixedSize(24, 24);
+        header->addWidget(report);
         header->addWidget(branch);
         header->addWidget(copy);
         stack->addLayout(header);
+        activity = new QPushButton(this);
+        activity->setObjectName("LoomAiRunActivity");
+        activity->setProperty("inlineAction", true);
+        activity->setCheckable(true);
+        activity->setCursor(Qt::PointingHandCursor);
+        activity->setMaximumHeight(26);
+        stack->addWidget(activity, 0, Qt::AlignLeft);
+        events = caption(this, {});
+        events->setObjectName("LoomAiEvents");
+        events->setWordWrap(true);
+        events->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        stack->addWidget(events);
+        connect(activity, &QPushButton::toggled, events, &QLabel::setVisible);
+        approval = new QFrame(this);
+        approval->setObjectName("LoomAiToolApproval");
+        auto* request = new QVBoxLayout(approval);
+        details = new QLabel(approval);
+        details->setObjectName("LoomAiToolSummary");
+        details->setWordWrap(true);
+        details->setTextFormat(Qt::PlainText);
+        details->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        request->addWidget(details);
+        auto* actions = new QHBoxLayout;
+        auto button = [&](const char* id, const QString& name, bool allow) {
+            auto* b = new QPushButton(name, approval);
+            b->setObjectName(id);
+            b->setAutoDefault(false);
+            actions->addWidget(b);
+            connect(b, &QPushButton::clicked, this, [this, log, allow] {
+                if (action.isEmpty() || !approval->isEnabled()) return;
+                approval->setEnabled(false);
+                log->decision_(run, action, allow);
+            });
+        };
+        button("LoomAiDenyTool", tr("拒绝"), false);
+        button("LoomAiAllowTool", tr("允许一次"), true);
+        request->addLayout(actions);
+        stack->addWidget(approval);
         reply = new Text(this, "LoomAiReply");
         stack->addWidget(reply);
+        metadata = caption(this, {});
+        metadata->setObjectName("LoomAiTurnMetadata");
+        metadata->setWordWrap(true);
+        metadata->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        stack->addWidget(metadata);
         status = caption(this, {});
         status->setWordWrap(true);
         stack->addWidget(status);
@@ -103,35 +139,77 @@ public:
             log->branch_(id, runId);
         });
         connect(copy, &QPushButton::clicked, this, [this] { QApplication::clipboard()->setText(raw); });
+        connect(report, &QPushButton::clicked, this, [this] {
+            if (!complete || raw.isEmpty() || preview) return;
+            preview = new Report(this, raw, references);
+            preview->open();
+        });
         refresh(turn);
     }
 
     void refresh(const loom_ai::ports::SessionTurn& turn)
     {
+        if (!std::equal(references.cbegin(), references.cend(), turn.references.cbegin(), turn.references.cend())) {
+            references = turn.references;
+            if (preview) preview->reject();
+        }
+        author->setText(turn.agent ? tr("Agent") : tr("助手"));
+        material->setText(tr("本轮资料 · %1").arg(turn.materialName));
+        material->setVisible(!turn.materialName.isEmpty());
+        QStringList timeline;
+        for (const auto& event : turn.events) {
+            if (event.text.isEmpty()) continue;
+            timeline.append(event.kind.isEmpty() ? event.text : event.kind + " · " + event.text);
+        }
+        activity->setText(tr("执行过程（%1）").arg(timeline.size()));
+        activity->setVisible(!timeline.isEmpty());
+        events->setVisible(!timeline.isEmpty() && activity->isChecked());
+        events->setText(timeline.join('\n'));
+        const auto next = turn.running && !turn.cancelled && turn.error.isEmpty() && turn.agent && !turn.pendingActionSummary.trimmed().isEmpty()
+            ? turn.pendingActionId : QString{};
+        if (next != action) {
+            action = next;
+            approval->setEnabled(true);
+        }
+        approval->setVisible(!action.isEmpty());
+        details->setText(tr("等待审批\n%1\n\n%2 · %3").arg(turn.pendingActionSummary, turn.model, turn.endpoint));
+        QStringList info;
+        if (!turn.model.isEmpty() && action.isEmpty()) info.append(turn.model);
+        if (turn.inputTokens > 0 || turn.outputTokens > 0)
+            info.append(tr("输入 %1 · 输出 %2 tokens").arg(turn.inputTokens).arg(turn.outputTokens));
+        if (!references.isEmpty()) info.append(tr("引用资料 · %1").arg(references.join("、")));
+        metadata->setText(info.join("  ·  "));
+        metadata->setToolTip(turn.endpoint.toHtmlEscaped());
+        metadata->setVisible(!info.isEmpty());
         const bool final = !turn.running && !turn.cancelled && turn.error.isEmpty();
         if (turn.answer != raw || final != complete) {
+            if (preview) preview->reject();
             complete = final;
             raw = turn.answer;
             reply->answer(raw, final);
         }
         reply->setVisible(!raw.isEmpty());
         branch->setVisible(final && !raw.isEmpty());
+        report->setVisible(final && !raw.isEmpty());
         copy->setVisible(!raw.isEmpty());
         const auto message = turn.cancelled ? tr("已停止") : turn.running ?
             (raw.isEmpty() ? tr("正在等待回复…") : tr("正在生成…")) : turn.error;
         status->setText(message);
-        status->setVisible(!message.isEmpty());
+        status->setVisible(!message.isEmpty() && action.isEmpty());
     }
 
-    QString run, raw;
+    QString run, raw, action;
     bool complete = false;
     Text *prompt, *reply;
-    QLabel* status;
-    QPushButton *branch, *copy;
+    QLabel *status, *material, *metadata, *events, *details, *author;
+    QPushButton *branch, *copy, *report, *activity;
+    QFrame* approval;
+    QStringList references;
+    QPointer<Report> preview;
 };
 
-Transcript::Transcript(QWidget* owner, std::function<void(QString, QString)> branch)
-    : QScrollArea(owner), branch_(std::move(branch))
+Transcript::Transcript(QWidget* owner, std::function<void(QString, QString)> branch, Decision decide)
+    : QScrollArea(owner), branch_(std::move(branch)), decision_(std::move(decide))
 {
     setObjectName("LoomAiTranscript");
     setAccessibleName(tr("对话记录"));
@@ -155,6 +233,12 @@ Transcript::Transcript(QWidget* owner, std::function<void(QString, QString)> bra
     });
 }
 
+void Transcript::retryDecision(const QString& runId, const QString& actionId)
+{
+    for (auto* row : rows_)
+        if (row->run == runId && row->action == actionId) row->approval->setEnabled(true);
+}
+
 void Transcript::restore(int position)
 {
     const auto revision = ++scrollRevision_;
@@ -170,6 +254,7 @@ void Transcript::display(const QString& id, const QVector<loom_ai::ports::Sessio
 {
     const bool changed = session_ != id;
     if (changed) {
+        if (directory_) directory_->reject();
         positions_[session_] = following_ ? -1 : verticalScrollBar()->value();
         session_ = id;
         selection_ = -1;
@@ -198,12 +283,74 @@ void Transcript::findNext(const QString& query)
         selection_ = (selection_ + 1) % count;
         auto* row = rows_[selection_ / 2];
         auto* text = selection_ % 2 == 0 ? row->prompt : row->reply;
-        if (text->highlight(query)) {
+        if ((selection_ % 2 == 0 || row->complete) && text->highlight(query)) {
             ++scrollRevision_;
             ensureWidgetVisible(text, 0, 8);
             text->setFocus(Qt::ShortcutFocusReason);
             return;
         }
     }
+}
+
+void Transcript::navigate(const QString& query)
+{
+    if (directory_) { directory_->raise(); directory_->activateWindow(); return; }
+    auto* dialog = new QDialog(this);
+    directory_ = dialog;
+    dialog->setObjectName("LoomAiMessageDirectory");
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle(tr("目录与查找"));
+    dialog->resize(470, 390);
+    auto* stack = new QVBoxLayout(dialog);
+    auto* search = new QLineEdit(dialog);
+    search->setObjectName("LoomAiFindText");
+    search->setPlaceholderText(tr("查找本会话的提问和回答"));
+    search->setClearButtonEnabled(true);
+    search->setText(query);
+    stack->addWidget(search);
+    auto* results = new QListWidget(dialog);
+    results->setObjectName("LoomAiMessageList");
+    results->setWordWrap(true);
+    results->setSpacing(5);
+    stack->addWidget(results);
+    auto populate = [this, results, search] {
+        results->clear();
+        const auto term = search->text().trimmed();
+        for (auto* row : rows_) {
+            for (auto* message : {row->prompt, row->reply}) {
+                const bool answer = message == row->reply;
+                if (answer && !row->complete) continue;
+                const auto text = message->toPlainText();
+                const int match = text.indexOf(term, 0, Qt::CaseInsensitive);
+                if (match < 0 || text.isEmpty()) continue;
+                auto label = text.mid(qMax(0, match - 30), 105).simplified();
+                if (match > 30) label.prepend("…");
+                auto* item = new QListWidgetItem((answer ? tr("助手") : tr("你")) + "  ·  " + label, results);
+                item->setData(Qt::UserRole, row->run);
+                item->setData(Qt::UserRole + 1, answer);
+            }
+        }
+        if (results->count()) results->setCurrentRow(0);
+    };
+    connect(search, &QLineEdit::textChanged, dialog, populate);
+    populate();
+    auto activate = [this, search, results, dialog] {
+        auto* item = results->currentItem();
+        if (!item) return;
+        for (auto* row : rows_) {
+            if (row->run != item->data(Qt::UserRole).toString()) continue;
+            auto* message = item->data(Qt::UserRole + 1).toBool() ? row->reply : row->prompt;
+            const auto term = search->text().trimmed();
+            dialog->accept();
+            ++scrollRevision_;
+            message->setFocus(Qt::ShortcutFocusReason);
+            const auto offset = !term.isEmpty() && message->highlight(term) ? message->cursorRect().top() : 0;
+            ensureVisible(0, message->mapTo(widget(), QPoint(0, offset)).y(), 0, 40);
+            return;
+        }
+    };
+    connect(results, &QListWidget::itemActivated, dialog, activate);
+    connect(search, &QLineEdit::returnPressed, dialog, activate);
+    dialog->open();
 }
 } // namespace loom::chat

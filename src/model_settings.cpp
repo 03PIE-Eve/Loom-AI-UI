@@ -22,6 +22,7 @@ ModelSettings::ModelSettings(QWidget* owner, Models models, Scheduler scheduler,
     auto* form = new QFormLayout;
     form->setVerticalSpacing(10);
     endpoint_ = new QLineEdit(route_.endpoint, this);
+    endpoint_->setCursorPosition(0);
     endpoint_->setObjectName("LoomAiEndpoint");
     endpoint_->setPlaceholderText("http://127.0.0.1:8000/v1/chat/completions");
     form->addRow(tr("本机端点"), endpoint_);
@@ -49,6 +50,7 @@ ModelSettings::ModelSettings(QWidget* owner, Models models, Scheduler scheduler,
     clear_->setVisible(route_.hasCredential);
     form->addRow(clear_);
     image_ = new QCheckBox(tr("模型支持图片输入"), this);
+    image_->setObjectName("LoomAiEnableImageInput");
     image_->setChecked(route_.imageInputEnabled);
     form->addRow(image_);
     body->addLayout(form);
@@ -83,7 +85,7 @@ ModelSettings::ModelSettings(QWidget* owner, Models models, Scheduler scheduler,
         credential_->setPlaceholderText(same ? tr("已配置，留空保留原密钥") : tr("可选"));
         hint_->setText(tr("请核对接收消息的端点和模型。"));
     });
-    resize(485, sizeHint().height() + 10);
+    resize(qBound(300, owner->width() - 40, 485), sizeHint().height() + 10);
 }
 
 ModelSettings::~ModelSettings() { cancel_.requestCancel(); }

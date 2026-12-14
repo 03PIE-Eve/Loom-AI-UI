@@ -1,5 +1,6 @@
 #include "summary.hpp"
 #include <QComboBox>
+#include <QCheckBox>
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -60,6 +61,26 @@ SummaryDialog::SummaryDialog(QWidget* parent, Summaries summaries, Scheduler sch
     };
     generate_ = button(selection, "LoomAiGenerateSummary", tr("生成预览"));
     layout->addLayout(selection);
+    auto* inspect = new QCheckBox(tr("核对所选问答"), this);
+    inspect->setObjectName("LoomAiInspectSummary");
+    layout->addWidget(inspect);
+    auto* source = text("LoomAiSummarySource", inspect->text());
+    source->hide();
+    auto populate = [this, source, turns] {
+        if (source->isHidden()) return;
+        QStringList originals;
+        for (const auto& turn : turns) {
+            if (turn.running || turn.cancelled || !turn.error.isEmpty() || turn.answer.isEmpty()) continue;
+            originals.append(tr("你\n%1\n\n助手\n%2").arg(turn.prompt, turn.answer));
+            if (turn.runId == range_->currentData().toString()) break;
+        }
+        source->setPlainText(originals.join("\n\n"));
+    };
+    connect(inspect, &QCheckBox::toggled, this, [source, populate](bool show) {
+        source->setVisible(show);
+        populate();
+    });
+    connect(range_, qOverload<int>(&QComboBox::currentIndexChanged), this, populate);
     preview_ = text("LoomAiSummaryPreview", tr("摘要预览"));
     preview_->setPlaceholderText(tr("核对生成内容后再应用摘要"));
     status_ = label({});

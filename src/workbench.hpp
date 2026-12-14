@@ -61,6 +61,9 @@ private:
     void updateAttachment();
     void approveAttachment(ports::SubmitIntent intent);
     void stop();
+    void decide(QString run, QString action, bool allow);
+    void setAgent(bool enabled);
+    void navigate();
     void updateActions();
 
     Sessions sessions_;
@@ -82,11 +85,13 @@ private:
     QString selected_, workspace_, activeRun_;
     QHash<QString, QString> drafts_;
     bool archived_ = false, submitting_ = false, stopping_ = false;
+    bool agentAvailable_ = false, agent_ = false;
     bool entered_ = false, open_ = false;
     qreal progress_ = 0;
     std::optional<bool> dark_;
     Sidebar* sidebar_ = nullptr;
     QPushButton* toggle_ = nullptr;
+    QPushButton *mode_ = nullptr, *directory_ = nullptr;
     QWidget* column_ = nullptr;
     Transcript* transcript_ = nullptr;
     QFrame* composer_ = nullptr;
