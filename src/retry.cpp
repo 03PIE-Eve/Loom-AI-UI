@@ -6,16 +6,6 @@
 #include <QVBoxLayout>
 
 namespace loom::chat {
-namespace {
-bool sameRoute(const Models& models, const ports::ModelRoute& reviewed)
-{
-    ports::ModelRoute latest;
-    const auto result = models.withService([&](ports::ModelSettingsPort& service) { latest = service.current(); });
-    return result.hasValue() && latest.revision == reviewed.revision && latest.model == reviewed.model &&
-           latest.endpoint == reviewed.endpoint && latest.imageInputEnabled == reviewed.imageInputEnabled;
-}
-} // namespace
-
 bool Workbench::RetryPreview::matches(const RetryPreview& other) const
 {
     const auto& next = other.offer;
@@ -85,7 +75,7 @@ void Workbench::retryTurn(const QString& run)
     if (approval_ || submitting_ || !isVisible()) return;
     const auto preview = currentRetries().value(run);
     const auto& offer = preview.offer;
-    if (offer.token.isEmpty() || !sameRoute(models_, route_)) {
+    if (offer.token.isEmpty() || !routeCurrent(route_)) {
         refreshModel();
         showError(tr("原任务或模型设置已变化，请重新核对。"));
         return;
@@ -132,7 +122,7 @@ void Workbench::retryTurn(const QString& run)
         approval_.clear();
         if (decision != QDialog::Accepted || !isVisible()) return;
         if (submitting_ || !reviewed.matches(currentRetries().value(reviewed.offer.runId)) ||
-            !sameRoute(models_, route)) {
+            !routeCurrent(route)) {
             refreshModel();
             showError(tr("原任务、重试范围或模型设置已变化，请重新核对。"));
             return;

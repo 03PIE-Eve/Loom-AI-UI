@@ -154,6 +154,7 @@ Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Sche
     const auto watching = summaries_.withService([this](ports::SessionSummaryPort& service) {
         summarySubscription_ = service.watch([view = QPointer<Workbench>(this)](const ports::SummarySnapshot& state) {
             if (!view) return;
+            if (view->summaryState_.available != state.available) view->invalidateAutoCompaction();
             view->summaryState_ = state;
             if (view->summary_) view->summary_->render(state);
         });
@@ -164,6 +165,7 @@ Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Sche
 
 Workbench::~Workbench()
 {
+    invalidateAutoCompaction();
     resetRetry();
     goalSubscription_.reset();
     summarySubscription_.reset();
@@ -303,6 +305,7 @@ void Workbench::showEvent(QShowEvent* event)
 
 void Workbench::hideEvent(QHideEvent* event)
 {
+    invalidateAutoCompaction();
     if (retryApproval_ && approval_) approval_->reject();
     QWidget::hideEvent(event);
 }
@@ -372,10 +375,24 @@ void Workbench::navigate()
     transcript_->navigate(sidebar_->query());
 }
 
-void Workbench::refreshModel()
+bool Workbench::routeCurrent(const ports::ModelRoute& reviewed) const
 {
+    ports::ModelRoute latest;
+    const auto result = models_.withService([&](ports::ModelSettingsPort& service) { latest = service.current(); });
+    return result.hasValue() && latest.revision == reviewed.revision && latest.model == reviewed.model &&
+           latest.endpoint == reviewed.endpoint && latest.imageInputEnabled == reviewed.imageInputEnabled;
+}
+
+void Workbench::refreshModel(bool saved)
+{
+    const auto revision = route_.revision;
     const auto read = models_.withService([this](ports::ModelSettingsPort& service) { route_ = service.current(); });
     if (!read.hasValue()) showError(QString::fromStdString(read.error().message));
+    if (saved || revision != route_.revision) {
+        invalidateAutoCompaction();
+        // Observe every saved revision now, even if the settings menu never opens.
+        if (read.hasValue()) autoCompactionState(route_);
+    }
     if (image_ && !route_.imageInputEnabled) clearAttachment();
     if (readDraft_ && !readDraftValid()) invalidateReadArtifact();
     if (questions_->currentQuestion()) updateQuestions();
@@ -399,7 +416,7 @@ void Workbench::openSettings()
     settings_ = dialog;
     connect(dialog, &QDialog::accepted, this, [this] {
         showError({});
-        refreshModel();
+        refreshModel(true);
         editor_->setFocus();
     });
     dialog->open();
@@ -429,6 +446,7 @@ void Workbench::command(ports::SessionCommand input)
     const auto action = input.action;
     const auto id = input.sessionId;
     if (submitting_ && action != Action::Search) return;
+    if (action == Action::OpenHistory) invalidateAutoCompaction();
     if (action != Action::Search) showError({});
     sessions_.invoke([input = std::move(input)](ports::SessionPort& port) { return port.command(input); })
         .thenOn(scheduler_, [view = QPointer<Workbench>(this), action, id](const pr::Result<void>& result) {
@@ -465,6 +483,7 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
     selected_ = snapshot.selectedId;
     workspace_ = snapshot.selectedWorkspaceId;
     if (scopeChanged) {
+        invalidateAutoCompaction();
         resetRetry();
         ++detailGeneration_;
         historyImageRun_.clear();

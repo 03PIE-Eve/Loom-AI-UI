@@ -1,6 +1,7 @@
 #pragma once
 
 #include <loom_ai/compaction.hpp>
+#include <loom_ai/auto_compaction.hpp>
 #include <loom_ai/model_catalog.hpp>
 #include <loom_ai/goal_session.hpp>
 #include <loom_ai/history_search_session.hpp>
@@ -39,6 +40,7 @@ using Workflows = std::optional<pr::ServiceRef<ports::WorkflowSessionPort>>;
 using Goals = std::optional<pr::ServiceRef<ports::GoalSessionPort>>;
 using HistorySearch = std::optional<pr::ServiceRef<ports::HistorySearchSessionPort>>;
 using Titles = std::optional<pr::ServiceRef<ports::TitleSessionPort>>;
+using AutoCompaction = std::optional<pr::ServiceRef<ports::AutoCompactionSessionPort>>;
 using Reminders = std::optional<pr::ServiceRef<ports::ReminderSessionPort>>;
 using Schedules = std::optional<pr::ServiceRef<ports::ScheduleSessionPort>>;
 using ReadArtifacts = std::optional<pr::ServiceRef<ports::ReadArtifactSessionPort>>;
@@ -67,6 +69,7 @@ public:
     void bindGoals(Goals source);
     void bindHistorySearch(HistorySearch source);
     void bindTitles(Titles source);
+    void bindAutoCompaction(AutoCompaction source);
     void bindReminders(Reminders source);
     void bindSchedules(Schedules source);
     void bindReadArtifacts(ReadArtifacts source);
@@ -91,7 +94,8 @@ private:
     void setSidebar(bool open, bool animate = true);
     void openSettings();
     bool openSummary();
-    void refreshModel();
+    void refreshModel(bool saved = false);
+    bool routeCurrent(const ports::ModelRoute&) const;
     void command(ports::SessionCommand command);
     void render(const ports::SessionSnapshot& snapshot);
     void showError(const QString& reason);
@@ -157,6 +161,11 @@ private:
     bool canLaunchWorkflow() const;
     void addSessionSettings(QMenu*);
     void setAutoTitle(bool enabled);
+    void addAutoCompaction(QMenu*);
+    void invalidateAutoCompaction();
+    ports::AutoCompactionState autoCompactionState(const ports::ModelRoute&) const;
+    bool matchesAutoCompaction(const ports::AutoCompactionState&, const ports::ModelRoute&) const;
+    void setAutoCompaction(ports::AutoCompactionState current, ports::ModelRoute route, bool enabled);
     bool canOpenGoal() const;
     void updateGoalButton();
     void openGoal();
@@ -187,6 +196,9 @@ private:
     QPointer<QDialog> titleApproval_;
     quint64 titleGeneration_ = 0;
     bool titlePending_ = false;
+    AutoCompaction autoCompaction_;
+    QPointer<QDialog> compactionConsent_;
+    quint64 compactionGeneration_ = 0, compactionSaving_ = 0;
     Goals goals_;
     std::unique_ptr<ports::SessionSubscription> goalSubscription_;
     ports::GoalSessionSnapshot goalState_;
