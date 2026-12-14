@@ -1,0 +1,351 @@
+#include "workbench.hpp"
+#include "model_settings.hpp"
+#include "presentation.hpp"
+#include "sidebar.hpp"
+#include "transcript.hpp"
+
+#include <QAbstractTextDocumentLayout>
+#include <QFrame>
+#include <QInputMethodEvent>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QMenu>
+#include <QPlainTextEdit>
+#include <QShortcut>
+#include <QTimer>
+#include <QUuid>
+#include <QVariantAnimation>
+#include <QVBoxLayout>
+
+namespace loom::chat {
+namespace {
+class Editor final : public QPlainTextEdit {
+public:
+    Editor(QWidget* owner, std::function<void()> submit) : QPlainTextEdit(owner), submit_(std::move(submit))
+    {
+        setObjectName("LoomAiComposer");
+        setAccessibleName(tr("输入消息"));
+        setPlaceholderText(tr("想聊点什么？"));
+        setFrameShape(QFrame::NoFrame);
+        setTabChangesFocus(true);
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        auto updateHeight = [this] {
+            const int height = int(document()->size().height() * fontMetrics().lineSpacing() + 12);
+            setFixedHeight(qBound(53, height, 130));
+        };
+        connect(document()->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged, this, updateHeight);
+        updateHeight();
+    }
+protected:
+    void inputMethodEvent(QInputMethodEvent* event) override
+    {
+        composing_ = !event->preeditString().isEmpty();
+        QPlainTextEdit::inputMethodEvent(event);
+    }
+    void keyPressEvent(QKeyEvent* event) override
+    {
+        if (!composing_ && (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)
+            && !(event->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
+            if (!event->isAutoRepeat()) submit_();
+            event->accept();
+            return;
+        }
+        QPlainTextEdit::keyPressEvent(event);
+    }
+private:
+    std::function<void()> submit_;
+    bool composing_ = false;
+};
+} // namespace
+
+Workbench::Workbench(Sessions sessions, Models models, Scheduler scheduler)
+    : sessions_(std::move(sessions)), models_(std::move(models)), scheduler_(std::move(scheduler))
+{
+    setObjectName("LoomAiStartConversation");
+    setAccessibleName(tr("会话"));
+    setAutoFillBackground(false);
+    column_ = new QWidget(this);
+    auto* column = new QVBoxLayout(column_);
+    column->setContentsMargins(0, 0, 0, 0);
+    column->setSpacing(6);
+    column->setSizeConstraint(QLayout::SetNoConstraint);
+    transcript_ = new Transcript(column_, [this](QString session, QString run) {
+        command({ports::SessionAction::Branch, session, run});
+    });
+    column->addWidget(transcript_, 1);
+    error_ = new QLabel(column_);
+    error_->setObjectName("LoomAiError");
+    error_->setWordWrap(true);
+    error_->setTextFormat(Qt::PlainText);
+    error_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    error_->hide();
+    column->addWidget(error_);
+    sidebar_ = new Sidebar(this, [this](ports::SessionCommand input) { command(std::move(input)); },
+                           [this] { openSettings(); });
+    sidebar_->hide();
+    buildComposer();
+    column->addWidget(composer_);
+    toggle_ = iconButton(this, "LoomAiSessionsToggle", tr("展开会话侧栏"), Glyph::Expand);
+    toggle_->setCheckable(true);
+    toggle_->setFocusPolicy(Qt::TabFocus);
+    connect(toggle_, &QPushButton::clicked, this, [this] { setSidebar(!open_); });
+    slide_ = new QVariantAnimation(this);
+    slide_->setDuration(380);
+    slide_->setEasingCurve(QEasingCurve::OutCubic);
+    connect(slide_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
+        progress_ = value.toReal();
+        layoutContent();
+    });
+
+    auto shortcut = [this](QKeySequence key, auto action) {
+        auto* command = new QShortcut(key, this);
+        command->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(command, &QShortcut::activated, this, action);
+    };
+    shortcut(QKeySequence::New, [this] { sidebar_->createSession(); });
+    shortcut(QKeySequence(Qt::CTRL | Qt::Key_K), [this] { setSidebar(true, false); sidebar_->focusSearch(); });
+    shortcut(QKeySequence::Find, [this] {
+        if (!sidebar_->query().isEmpty()) transcript_->findNext(sidebar_->query());
+        else { setSidebar(true, false); sidebar_->focusSearch(); }
+    });
+    setFocusProxy(editor_);
+    applyTheme();
+    refreshModel();
+    const auto connected = sessions_.withService([this](ports::SessionPort& service) {
+        subscription_ = service.subscribe([view = QPointer<Workbench>(this)](const ports::SessionSnapshot& snapshot) {
+            if (view) view->render(snapshot);
+        });
+    });
+    if (!connected.hasValue()) subscription_.reset();
+    updateActions();
+}
+
+Workbench::~Workbench() { subscription_.reset(); }
+
+void Workbench::buildComposer()
+{
+    composer_ = new QFrame(column_);
+    composer_->setObjectName("LoomAiComposerCard");
+    auto* stack = new QVBoxLayout(composer_);
+    stack->setContentsMargins(10, 9, 10, 9);
+    stack->setSpacing(4);
+    editor_ = new Editor(composer_, [this] { send(); });
+    stack->addWidget(editor_);
+    connect(editor_, &QPlainTextEdit::textChanged, this, [this] { updateActions(); });
+    auto* line = new QHBoxLayout;
+    line->setSpacing(5);
+    auto* add = iconButton(composer_, "LoomAiMore", tr("更多对话操作"), Glyph::Add);
+    connect(add, &QPushButton::clicked, this, [this, add] {
+        auto* menu = new QMenu(this);
+        menu->setAttribute(Qt::WA_DeleteOnClose);
+        menu->addAction(tr("新建会话"), sidebar_, &Sidebar::createSession);
+        menu->addAction(tr("搜索会话"), this, [this] { setSidebar(true, false); sidebar_->focusSearch(); });
+        menu->addAction(tr("模型设置…"), this, &Workbench::openSettings);
+        menu->popup(add->mapToGlobal(QPoint(0, -menu->sizeHint().height() - 4)));
+    });
+    line->addWidget(add);
+    line->addStretch();
+    model_ = new QPushButton(composer_);
+    model_->setObjectName("LoomAiModel");
+    model_->setProperty("inlineAction", true);
+    model_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    model_->setFixedHeight(28);
+    model_->setCursor(Qt::PointingHandCursor);
+    connect(model_, &QPushButton::clicked, this, &Workbench::openSettings);
+    line->addWidget(model_);
+    send_ = iconButton(composer_, "LoomAiSend", tr("发送 (Enter)"), Glyph::Send);
+    stop_ = iconButton(composer_, "LoomAiStop", tr("停止生成"), Glyph::Stop);
+    connect(send_, &QPushButton::clicked, this, &Workbench::send);
+    connect(stop_, &QPushButton::clicked, this, &Workbench::stop);
+    line->addWidget(send_);
+    line->addWidget(stop_);
+    stack->addLayout(line);
+}
+
+void Workbench::resizeEvent(QResizeEvent* event)
+{
+    QWidget::resizeEvent(event);
+    layoutContent();
+}
+
+void Workbench::showEvent(QShowEvent* event)
+{
+    QWidget::showEvent(event);
+    applyTheme();
+    layoutContent();
+    refreshModel();
+    if (!entered_) { entered_ = true; revealComposer(composer_); }
+}
+
+void Workbench::changeEvent(QEvent* event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange && toggle_) applyTheme();
+}
+
+void Workbench::applyTheme()
+{
+    const auto surface = parentWidget() ? parentWidget()->palette() : palette();
+    const bool dark = surface.color(QPalette::Window).lightness() < 128;
+    if (dark_ && *dark_ == dark) return;
+    dark_ = dark;
+    setStyleSheet(sheet(dark));
+}
+
+void Workbench::layoutContent()
+{
+    const int panel = qBound(142, width() * 37 / 100, 224);
+    const int occupied = qRound(panel * progress_);
+    sidebar_->setGeometry(9 + occupied - panel, 5, panel, qMax(1, height() - 13));
+    sidebar_->setVisible(occupied > 0);
+    toggle_->move(11 + qRound(progress_ * qMax(0, panel - 40)), 10);
+    toggle_->raise();
+    const int left = 14 + occupied;
+    const int available = qMax(1, width() - left - 14);
+    const int span = qMin(590, available);
+    column_->setGeometry(left + (available - span) / 2, 44, span, qMax(1, height() - 53));
+    const auto title = route_.model.isEmpty() ? tr("选择模型") : route_.model;
+    model_->setText(model_->fontMetrics().elidedText(title, Qt::ElideMiddle, qBound(20, span - 120, 238)));
+}
+
+void Workbench::setSidebar(bool open, bool animate)
+{
+    slide_->stop();
+    open_ = open;
+    toggle_->setChecked(open);
+    setGlyph(toggle_, open ? Glyph::Collapse : Glyph::Expand, open ? tr("收起会话侧栏") : tr("展开会话侧栏"));
+    const qreal target = open ? 1.0 : 0.0;
+    if (!animate || reduceMotion(this) || qFuzzyCompare(progress_, target)) {
+        progress_ = target;
+        layoutContent();
+        return;
+    }
+    slide_->setStartValue(progress_);
+    slide_->setEndValue(target);
+    slide_->start();
+}
+
+void Workbench::refreshModel()
+{
+    const auto read = models_.withService([this](ports::ModelSettingsPort& service) { route_ = service.current(); });
+    if (!read.hasValue()) showError(QString::fromStdString(read.error().message));
+    model_->setAccessibleName(tr("模型设置 %1").arg(route_.model));
+    model_->setToolTip(route_.model.isEmpty() ? tr("配置模型") : tr("模型设置 · %1").arg(route_.model));
+    layoutContent();
+}
+
+void Workbench::openSettings()
+{
+    if (settings_) { settings_->raise(); settings_->activateWindow(); return; }
+    refreshModel();
+    auto* dialog = new ModelSettings(this, models_, scheduler_, route_);
+    settings_ = dialog;
+    connect(dialog, &QDialog::accepted, this, [this] {
+        showError({});
+        refreshModel();
+        editor_->setFocus();
+    });
+    dialog->open();
+}
+
+void Workbench::command(ports::SessionCommand input)
+{
+    using Action = ports::SessionAction;
+    const auto action = input.action;
+    const auto id = input.sessionId;
+    if (submitting_ && action != Action::Search) return;
+    if (action != Action::Search) showError({});
+    sessions_.invoke([input = std::move(input)](ports::SessionPort& port) { return port.command(input); })
+        .thenOn(scheduler_, [view = QPointer<Workbench>(this), action, id](const pr::Result<void>& result) {
+            if (!view) return;
+            if (!result.hasValue()) { view->showError(QString::fromStdString(result.error().message)); return; }
+            if (action == Action::Select && view->selected_ == id) {
+                const auto query = view->sidebar_->query();
+                if (query.isEmpty()) view->editor_->setFocus();
+                else view->transcript_->findNext(query);
+            } else if (action == Action::OpenHistory) {
+                view->drafts_.clear();
+                view->editor_->clear();
+            }
+        });
+}
+
+void Workbench::render(const ports::SessionSnapshot& snapshot)
+{
+    if (revision_ && snapshot.revision <= *revision_) return;
+    revision_ = snapshot.revision;
+    const auto previous = selected_;
+    if (selected_ != snapshot.selectedId) {
+        drafts_.insert(selected_, editor_->toPlainText());
+        selected_ = snapshot.selectedId;
+        editor_->setPlainText(drafts_.take(selected_));
+        editor_->moveCursor(QTextCursor::End);
+        archived_ = false;
+    }
+    for (const auto& row : snapshot.sessions)
+        if (row.id == selected_) { archived_ = row.archived; break; }
+    activeRun_.clear();
+    for (const auto& turn : snapshot.turns)
+        if (turn.running) activeRun_ = turn.runId;
+    sidebar_->render(snapshot);
+    transcript_->display(selected_, snapshot.turns);
+    if (!snapshot.error.isEmpty() || previous != selected_) showError(snapshot.error);
+    updateActions();
+}
+
+void Workbench::showError(const QString& reason)
+{
+    error_->setText(reason);
+    error_->setVisible(!reason.isEmpty());
+}
+
+void Workbench::updateActions()
+{
+    const bool running = !activeRun_.isEmpty();
+    send_->setVisible(!running);
+    send_->setEnabled(subscription_ && !submitting_ && !archived_ && !editor_->toPlainText().trimmed().isEmpty());
+    stop_->setVisible(running);
+    stop_->setEnabled(!stopping_ && running);
+    model_->setEnabled(!submitting_);
+    editor_->setReadOnly(submitting_ || archived_);
+    editor_->setPlaceholderText(archived_ ? tr("恢复归档后可继续对话") : tr("想聊点什么？"));
+}
+
+void Workbench::send()
+{
+    if (!send_->isEnabled() || !activeRun_.isEmpty()) return;
+    if (route_.model.trimmed().isEmpty() || route_.endpoint.trimmed().isEmpty()) { openSettings(); return; }
+    const auto origin = selected_;
+    ports::SubmitIntent intent{origin, QUuid::createUuid().toString(QUuid::WithoutBraces),
+                               editor_->toPlainText().trimmed(), route_};
+    submitting_ = true;
+    showError({});
+    updateActions();
+    sessions_.invoke([intent](ports::SessionPort& port) { return port.submit(intent); })
+        .thenOn(scheduler_, [view = QPointer<Workbench>(this), origin](const pr::Result<void>& result) {
+            if (!view) return;
+            view->submitting_ = false;
+            if (!result.hasValue()) view->showError(QString::fromStdString(result.error().message));
+            else {
+                view->drafts_.remove(origin);
+                if (view->selected_ == origin) view->editor_->clear();
+            }
+            view->updateActions();
+        });
+}
+
+void Workbench::stop()
+{
+    if (activeRun_.isEmpty() || stopping_) return;
+    stopping_ = true;
+    updateActions();
+    sessions_.invoke([run = activeRun_](ports::SessionPort& port) { return port.cancel(run); })
+        .thenOn(scheduler_, [view = QPointer<Workbench>(this)](const pr::Result<void>& result) {
+            if (!view) return;
+            view->stopping_ = false;
+            if (!result.hasValue()) view->showError(QString::fromStdString(result.error().message));
+            view->updateActions();
+        });
+}
+} // namespace loom::chat
