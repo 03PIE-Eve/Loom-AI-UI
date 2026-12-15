@@ -848,8 +848,19 @@ void enhanced()
     CHECK(!preview->openLinks() && preview->toPlainText().contains("引用资料"));
     QTemporaryDir dir;
     CHECK(dir.isValid());
+    scene.button("LoomAiExportPdf")->click();
+    QPointer<QFileDialog> abandoned = child<QFileDialog>(*scene.view, "LoomAiReportPicker");
+    abandoned->reject();
+    const auto stale = dir.filePath("cancelled.pdf");
+    CHECK(abandoned && !abandoned->isVisible());
+    CHECK(QMetaObject::invokeMethod(abandoned, "fileSelected", Qt::DirectConnection, Q_ARG(QString, stale)));
+    CHECK(!QFileInfo::exists(stale));
     for (bool pdf : {false, true}) {
         scene.button(pdf ? "LoomAiExportPdf" : "LoomAiExportMarkdown")->click();
+        if (abandoned) {
+            CHECK(QMetaObject::invokeMethod(abandoned, "fileSelected", Qt::DirectConnection, Q_ARG(QString, stale)));
+            CHECK(!QFileInfo::exists(stale));
+        }
         wait();
         auto* picker = child<QFileDialog>(*scene.view, "LoomAiReportPicker");
         const auto path = dir.filePath(pdf ? "report.pdf" : "report.md");
@@ -2491,6 +2502,70 @@ void deliverableCatalog()
     (void)provider.release();
 }
 
+void questionHistory()
+{
+    struct History final : QuestionHistorySessionPort {
+        std::function<void(const QuestionHistorySnapshot&)> observer;
+        std::unique_ptr<SessionSubscription> watch(std::function<void(const QuestionHistorySnapshot&)> fn) override
+        {
+            observer = std::move(fn);
+            return std::make_unique<Watch>([this] { observer = {}; });
+        }
+    };
+    Scene scene;
+    auto& session = *scene.sessions;
+    auto& state = session.state;
+    state.selectedId = "A";
+    state.sessions = {{"A", "询问记录", ""}};
+    state.questionAvailable = true;
+    const UserQuestionBatch earlier{{"H", "A", {}, "run"}, 1, "call1", {{"q", "语言？", {}, {}, false}}};
+    const UserQuestionSubmission reply{userQuestionDigest(earlier), {{"q", {}, "中文", false}}};
+    auto turn = resultTurn("run", "user-question", {});
+    turn.model = scene.models->route.model;
+    turn.endpoint = scene.models->route.endpoint;
+    turn.question = UserQuestionBatch{earlier.scope, 2, "call2", {{"q2", "格式？", {}, {}, false}}};
+    state.turns = {turn};
+    session.publish();
+    auto details = std::make_shared<DetailStub>();
+    details->state.historyId = "H";
+    details->state.sessionId = "A";
+    auto past = std::make_shared<History>();
+    auto owner = scene.services.stage<SessionDetailsPort>({sessionDetailsKey}, details).value();
+    auto provider = scene.services.stage<QuestionHistorySessionPort>({questionHistorySessionKey}, past).value();
+    CHECK(owner.publish().hasValue() && provider.publish().hasValue());
+    scene.view->bindDetails(scene.services.find<SessionDetailsPort>({sessionDetailsKey}).value());
+    scene.view->bindQuestionHistory(scene.services.find<QuestionHistorySessionPort>({questionHistorySessionKey}).value());
+    const auto stale = past->observer;
+    auto* batches = child<QComboBox>(*scene.view, "LoomAiQuestionBatches");
+    QuestionHistorySnapshot snapshot{"H", "A", {}, false, {{earlier, reply, QuestionHistoryStatus::Answered}}};
+    auto invalid = snapshot;
+    invalid.items.first().submission->batchSha256 = "bad";
+    stale(invalid);
+    CHECK(batches->count() == 1);
+    stale(snapshot);
+    CHECK(batches->count() == 2);
+    auto* oldButton = scene.button("LoomAiSubmitQuestion");
+    batches->setCurrentIndex(1);
+    oldButton->click();
+    auto* text = child<QPlainTextEdit>(*scene.view, "LoomAiQuestionCustomText");
+    CHECK(text->isReadOnly() && text->toPlainText() == "中文" && session.answers.isEmpty());
+    CHECK(!scene.view->findChild<QPushButton*>("LoomAiSubmitQuestion"));
+    details->state.historyId = "different";
+    details->observer(details->state);
+    CHECK(batches->count() == 1);
+    details->state.historyId = "H";
+    details->observer(details->state);
+    CHECK(batches->count() == 2);
+    scene.view->bindQuestionHistory({});
+    stale(snapshot);
+    CHECK(!past->observer && batches->count() == 1 && scene.button("LoomAiSubmitQuestion")->isEnabled());
+    scene.view->bindDetails({});
+    (void)provider.retire();
+    (void)provider.release();
+    (void)owner.retire();
+    (void)owner.release();
+}
+
 void childNavigation()
 {
     Scene scene;
@@ -2833,6 +2908,87 @@ struct AutoCompactionStub final : AutoCompactionSessionPort {
         return pr::completedTask();
     }
 };
+
+void stopAutomaticCompaction()
+{
+    Scene scene;
+    auto& port = *scene.sessions;
+    auto& summary = *scene.summaries;
+    auto* send = scene.button("LoomAiSend");
+    auto* stop = scene.button("LoomAiStop");
+    port.state.selectedId = "A";
+    port.state.sessions = {{"A", "问答"}, {"B", "其他会话"}};
+    port.state.turns = {{"first", "第一问", "第一答"}, {"last", "第二问", "第二答"}};
+    port.publish();
+    summary.state.sessionId = "A";
+    summary.state.activeText = "较早的摘要";
+    summary.state.available = true;
+    const auto busy = [&](bool value) {
+        summary.state.busy = value;
+        summary.observer(summary.state);
+    };
+    const auto start = [&] {
+        port.acceptance = pr::Promise<void>();
+        scene.editor()->setPlainText("请保留本轮草稿");
+        send->click();
+        wait();
+        CHECK(stop->isHidden());
+        busy(true);
+        CHECK(stop->isVisible() && stop->isEnabled() && stop->toolTip().contains("自动压缩"));
+        CHECK(!send->isVisible());
+    };
+    busy(true); // A manual preview without a direct submit belongs to its own dialog.
+    CHECK(stop->isHidden());
+    busy(false);
+    start();
+    stop->click();
+    stop->click();
+    wait();
+    CHECK(summary.discarded == 1 && port.cancelRun.isEmpty() && !stop->isEnabled());
+    busy(false);
+    port.acceptance.reject(pr::makeError(pr::ErrorCode::OperationCancelled, "cancelled"));
+    wait();
+    CHECK(send->isEnabled() && send->isVisible() && !stop->isVisible());
+    CHECK(scene.editor()->toPlainText() == "请保留本轮草稿" && summary.state.activeText == "较早的摘要");
+    CHECK(child<QLabel>(*scene.view, "LoomAiError")->text().contains("已取消"));
+
+    start();
+    port.acceptance.resolve();
+    // The UI completion callback has not run yet. A newly started manual preview must survive.
+    stop->click();
+    wait();
+    CHECK(summary.discarded == 1 && stop->isHidden() && port.cancelRun.isEmpty());
+    busy(false);
+    start();
+    QTest::mousePress(stop, Qt::LeftButton);
+    busy(false);
+    SessionTurn active{"accepted", "请保留本轮草稿"};
+    active.running = true;
+    port.state.turns.append(active);
+    port.publish();
+    port.acceptance.resolve();
+    wait();
+    QTest::mouseRelease(stop, Qt::LeftButton);
+    wait();
+    CHECK(summary.discarded == 1 && port.cancelRun.isEmpty());
+    CHECK(stop->isEnabled() && stop->isVisible());
+    stop->click();
+    wait();
+    CHECK(port.cancelRun == "accepted");
+    port.state.turns.removeLast();
+    port.publish();
+    start();
+    port.state.selectedId = "B";
+    port.publish();
+    summary.state.sessionId = "B";
+    busy(true);
+    CHECK(stop->isHidden());
+    stop->click();
+    port.acceptance.reject(pr::makeError(pr::ErrorCode::ServiceRetiring, "retired"));
+    wait();
+    CHECK(summary.discarded == 1 && scene.editor()->toPlainText().isEmpty());
+    CHECK(child<QLabel>(*scene.view, "LoomAiError")->isHidden());
+}
 
 void automaticCompaction()
 {
@@ -4087,12 +4243,12 @@ int main(int argc, char** argv)
         run("read_artifacts", {readArtifacts});
         run("plan_review", {planReview});
         run("retry", {retry});
-        run("auto_compaction", {automaticCompaction});
+        run("auto_compaction", {automaticCompaction, stopAutomaticCompaction});
         run("search_skill", {searchSkill, searchSkillCompletion});
         run("directory_references", {directoryReferences});
         run("material_preview", {materialPreview});
         run("workspace_review", {workspaceReview, workspaceReviewConsent, workspaceReviewHistory});
-        run("conversation_results", {deliverableCatalog, childNavigation});
+        run("conversation_results", {deliverableCatalog, childNavigation, questionHistory});
         run("text_skills", {textSkills, textSkillFile});
         CHECK(ran);
         return 0;

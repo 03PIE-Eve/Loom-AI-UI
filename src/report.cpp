@@ -73,6 +73,9 @@ void Report::exportTo(bool pdf)
     picker->setDefaultSuffix(pdf ? "pdf" : "md");
     picker->selectFile(pdf ? "report.pdf" : "report.md");
     picker->setNameFilter(pdf ? "PDF (*.pdf)" : "Markdown (*.md)");
+    connect(picker, &QDialog::rejected, this, [this, picker] {
+        if (picker_ == picker) picker_.clear();
+    });
     connect(picker, &QFileDialog::fileSelected, this, [this, picker, pdf](const QString& path) {
         if (picker_ != picker || !isVisible()) return;
         picker_.clear();

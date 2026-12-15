@@ -92,6 +92,8 @@ public:
         if (!details.hasValue()) return pr::failedTask(details.error());
         const auto workflows = bindings->workflows->observe(context, workflowSessionKey);
         if (!workflows.hasValue()) return pr::failedTask(workflows.error());
+        const auto questions = bindings->questionHistory->observe(context, questionHistorySessionKey);
+        if (!questions.hasValue()) return pr::failedTask(questions.error());
         const auto goals = bindings->goals->observe(context, goalSessionKey);
         if (!goals.hasValue()) return pr::failedTask(goals.error());
         const auto history = bindings->history->observe(context, historySearchSessionKey);

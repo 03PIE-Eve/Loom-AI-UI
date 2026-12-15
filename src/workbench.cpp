@@ -156,8 +156,11 @@ Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Sche
         summarySubscription_ = service.watch([view = QPointer<Workbench>(this)](const ports::SummarySnapshot& state) {
             if (!view) return;
             if (view->summaryState_.available != state.available) view->invalidateAutoCompaction();
+            const bool direct = bool(view->directAdmission_);
+            if (!state.available || state.sessionId != view->selected_) view->directAdmission_.reset();
             view->summaryState_ = state;
             if (view->summary_) view->summary_->render(state);
+            if (direct) view->updateActions();
         });
     });
     if (!watching.hasValue()) summarySubscription_.reset();
@@ -176,6 +179,7 @@ Workbench::~Workbench()
     goalSubscription_.reset();
     summarySubscription_.reset();
     detailsSubscription_.reset();
+    questionHistorySubscription_.reset();
     workflowsSubscription_.reset();
     subscription_.reset();
     files_->detach();
@@ -540,6 +544,7 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
     selected_ = snapshot.selectedId;
     workspace_ = snapshot.selectedWorkspaceId;
     if (scopeChanged) {
+        directAdmission_.reset();
         closeResults();
         revokeFileReview();
         closeFileReview();
@@ -569,6 +574,7 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
     for (const auto& row : snapshot.sessions)
         if (row.id == selected_) { archived_ = row.archived; break; }
     if (archived_ != wasArchived) {
+        directAdmission_.reset();
         closeResults();
         revokeFileReview();
         closeFileReview();
@@ -634,16 +640,23 @@ void Workbench::updateActions()
 {
     const bool running = !activeRun_.isEmpty();
     const bool verifying = !running && pendingScope_.has_value();
+    const bool compressing = preparingDirectSummary();
     refreshFileReview();
-    send_->setVisible(!running && !verifying);
+    send_->setVisible(!running && !verifying && !compressing);
     const auto presetLabelText = presetLabel();
     const bool validMode = updateSkillScope(presetLabelText) &&
         (!agent_ || (agentAvailable_ && (preset_.isEmpty() || !presetLabelText.isEmpty())));
     send_->setEnabled(subscription_ && !submitting_ && !archived_ && validMode && !questions_->ownsComposer() &&
                       (!search_ || canSearch()) && !editor_->toPlainText().trimmed().isEmpty());
-    stop_->setVisible(running || verifying);
-    stop_->setEnabled(verifying ? !pendingScope_->token().isCancellationRequested() : !stopping_ && running);
-    stop_->setToolTip(!verifying ? tr("停止生成") :
+    // A press that started during preparation must never stop the newly accepted run.
+    if (stop_->property("automaticSummary").toBool() != compressing) {
+        stop_->setDown(false);
+        stop_->setProperty("automaticSummary", compressing);
+    }
+    stop_->setVisible(running || verifying || compressing);
+    stop_->setEnabled(compressing ? !directAdmission_->stopping :
+                      verifying ? !pendingScope_->token().isCancellationRequested() : !stopping_ && running);
+    stop_->setToolTip(compressing ? tr("停止自动压缩并保留草稿") : !verifying ? tr("停止生成") :
                       reviewChoice_ ? tr("取消本轮校验并保留草稿") : tr("取消目录校验并保留草稿"));
     stop_->setAccessibleName(stop_->toolTip());
     model_->setEnabled(!submitting_);
@@ -761,6 +774,10 @@ void Workbench::submit(ports::SubmitIntent intent, QString generation)
     updateActions();
     const bool read = readDraft_.has_value();
     const bool keepDraft = textSkill(intent.presetId);
+    if (!pendingScope_ && !intent.agent && !read && !intent.sessionId.isEmpty() &&
+        intent.sessionId == summaryState_.sessionId && summaryState_.available && !summary_ && !summaryState_.busy)
+        directAdmission_ = std::make_shared<DirectAdmission>(DirectAdmission{intent.sessionId});
+    const auto direct = directAdmission_;
     const auto task = review ?
         workspaceReviews_->invoke([intent, grant = *review, directories, token = pendingScope_->token()](ports::WorkspaceReviewSessionPort& port) {
             return port.submitWithReview(intent, grant, directories, token);
@@ -773,15 +790,26 @@ void Workbench::submit(ports::SubmitIntent intent, QString generation)
         }) : read ?
         readArtifacts_->invoke([intent, selection = readDraft_->selection](ports::ReadArtifactSessionPort& port) {
             return port.submitReadExcerpt(intent, selection);
-        }) : sessions_.invoke([intent](ports::SessionPort& port) { return port.submit(intent); });
-    task.thenOn(scheduler_, [view = QPointer<Workbench>(this), origin, read, skill, keepDraft, reviewed = review.has_value()](const pr::Result<void>& result) {
+        }) : sessions_.invoke([intent, direct](ports::SessionPort& port) {
+            auto admission = port.submit(intent);
+            if (direct) direct->task = admission;
+            return admission;
+        });
+    if (direct) updateActions();
+    task.thenOn(scheduler_, [view = QPointer<Workbench>(this), origin, read, skill, keepDraft, direct,
+                             reviewed = review.has_value()](const pr::Result<void>& result) {
             if (!view) return;
             const bool scoped = view->pendingScope_.has_value();
             view->pendingScope_.reset();
+            view->directAdmission_.reset();
             view->submitting_ = false;
             if (read && view->draftKey() == origin && view->readDraft_) view->clearAttachment();
             if (!result.hasValue()) {
-                if (!scoped || view->draftKey() == origin) view->showError(QString::fromStdString(result.error().message));
+                if (direct && direct->stopping && result.error().code == pr::ErrorCode::OperationCancelled) {
+                    if (view->draftKey() == origin) view->showError(tr("已取消自动压缩，草稿已保留。"));
+                } else if ((!scoped && !direct) || view->draftKey() == origin) {
+                    view->showError(QString::fromStdString(result.error().message));
+                }
             }
             else {
                 if (reviewed) view->revokeFileReview();
@@ -796,8 +824,38 @@ void Workbench::submit(ports::SubmitIntent intent, QString generation)
         });
 }
 
+bool Workbench::preparingDirectSummary() const
+{
+    // Session serializes manual previews and direct admission. Check the actual
+    // submission task, not just the later completion callback on the UI queue.
+    return directAdmission_ && directAdmission_->task && !directAdmission_->task->isReady() &&
+           submitting_ && activeRun_.isEmpty() && !summary_ && !archived_ &&
+           summaryState_.available && summaryState_.busy && summaryState_.previewId.isEmpty() &&
+           directAdmission_->session == selected_ && selected_ == summaryState_.sessionId;
+}
+
+void Workbench::cancelDirectSummary()
+{
+    const auto direct = directAdmission_;
+    if (direct->stopping) return;
+    direct->stopping = true;
+    updateActions();
+    const auto view = QPointer<Workbench>(this);
+    summaries_.invoke([view, direct](ports::SessionSummaryPort& service) {
+        if (!view || view->directAdmission_ != direct || !view->preparingDirectSummary())
+            return pr::completedTask();
+        return service.cancelPreview(direct->session);
+    }).thenOn(scheduler_, [view, direct](const pr::Result<void>& status) {
+        if (!view || view->directAdmission_ != direct || status.hasValue()) return;
+        direct->stopping = false;
+        view->showError(QString::fromStdString(status.error().message));
+        view->updateActions();
+    });
+}
+
 void Workbench::stop()
 {
+    if (preparingDirectSummary()) { cancelDirectSummary(); return; }
     if (activeRun_.isEmpty() && pendingScope_) {
         pendingScope_->requestCancel();
         revokeFileReview();

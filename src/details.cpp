@@ -39,6 +39,7 @@ void Workbench::bindDetails(Details source)
     detailsSubscription_.reset();
     details_ = std::move(source);
     detailState_ = {};
+    updateQuestions();
     historyImageRun_.clear();
     closeResults();
     if (!imageSourceRun_.isEmpty()) clearAttachment();
@@ -67,6 +68,7 @@ void Workbench::bindDetails(Details source)
             }
             view->detailState_ = state;
             if (changed) {
+                view->updateQuestions();
                 view->updateMaterials();
                 view->updateFileReviewCards();
             }

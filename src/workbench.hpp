@@ -14,6 +14,7 @@
 #include <loom_ai/schedule_session.hpp>
 #include <loom_ai/title_session.hpp>
 #include <loom_ai/workflow_session.hpp>
+#include <loom_ai/question_history_session.hpp>
 #include <loom_ai/workspace_search_skill_session.hpp>
 #include <loom_ai/workspace_review_session.hpp>
 #include "history_excerpt.hpp"
@@ -42,6 +43,7 @@ using Sessions = pr::ServiceRef<ports::SessionPort>;
 using Summaries = pr::ServiceRef<ports::SessionSummaryPort>;
 using Details = std::optional<pr::ServiceRef<ports::SessionDetailsPort>>;
 using Workflows = std::optional<pr::ServiceRef<ports::WorkflowSessionPort>>;
+using QuestionHistory = std::optional<pr::ServiceRef<ports::QuestionHistorySessionPort>>;
 using Goals = std::optional<pr::ServiceRef<ports::GoalSessionPort>>;
 using HistorySearch = std::optional<pr::ServiceRef<ports::HistorySearchSessionPort>>;
 using Titles = std::optional<pr::ServiceRef<ports::TitleSessionPort>>;
@@ -75,6 +77,7 @@ public:
     void bindDetails(Details source);
     void bindModelCatalog(ModelCatalog source);
     void bindWorkflows(Workflows source);
+    void bindQuestionHistory(QuestionHistory source);
     void bindGoals(Goals source);
     void bindHistorySearch(HistorySearch source);
     void bindTitles(Titles source);
@@ -146,6 +149,8 @@ private:
     void clearAttachment();
     void updateAttachment();
     void approveScope(ports::SubmitIntent intent);
+    bool preparingDirectSummary() const;
+    void cancelDirectSummary();
     void stop();
     void decide(QString run, QString action, bool allow, bool retain);
     void updateReadArtifacts();
@@ -280,6 +285,12 @@ private:
     quint64 retryGeneration_ = 0;
     bool retryPending_ = false;
     ports::SummarySnapshot summaryState_;
+    struct DirectAdmission {
+        QString session;
+        std::optional<pr::Task<void>> task;
+        bool stopping = false;
+    };
+    std::shared_ptr<DirectAdmission> directAdmission_;
     QVector<ports::SessionTurn> turns_;
     QPointer<SummaryDialog> summary_;
     std::unique_ptr<Files> files_;
@@ -332,6 +343,9 @@ private:
     QPlainTextEdit* editor_ = nullptr;
     ComposerMenu* completions_ = nullptr;
     UserQuestionCard* questions_ = nullptr;
+    std::unique_ptr<ports::SessionSubscription> questionHistorySubscription_;
+    ports::QuestionHistorySnapshot questionHistory_;
+    quint64 questionHistoryGeneration_ = 0;
     QLabel* error_ = nullptr;
     QLabel* skillScope_ = nullptr;
     QPushButton* skillChoices_ = nullptr;
