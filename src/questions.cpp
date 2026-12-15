@@ -6,6 +6,26 @@
 #include <algorithm>
 
 namespace loom::chat {
+void Workbench::bindQuestionHistory(QuestionHistory source)
+{
+    const auto generation = ++questionHistoryGeneration_;
+    questionHistorySubscription_.reset();
+    questionHistory_ = {};
+    updateQuestions();
+    if (!source) return;
+    const auto bound = source->withService([this, generation](ports::QuestionHistorySessionPort& service) {
+        questionHistorySubscription_ = service.watch([view = QPointer<Workbench>(this), generation](const ports::QuestionHistorySnapshot& state) {
+            if (!view || generation != view->questionHistoryGeneration_) return;
+            view->questionHistory_ = state;
+            view->updateQuestions();
+        });
+    });
+    if (!bound.hasValue() || !questionHistorySubscription_) {
+        questionHistory_ = {};
+        updateQuestions();
+    }
+}
+
 void Workbench::updateQuestions()
 {
     std::optional<UserQuestionView> current;
@@ -23,7 +43,37 @@ void Workbench::updateQuestions()
     }
     const bool incoming = current && (!questions_->currentQuestion() || current->digest != questions_->currentQuestion()->digest);
     if (!current || current->digest != questionPending_) questionPending_.clear();
-    questions_->setQuestions(std::move(current), {});
+    QVector<UserQuestionView> earlier;
+    const auto& history = questionHistory_;
+    if (!selected_.isEmpty() && detailState_.sessionId == selected_ && history.sessionId == selected_ &&
+        !history.historyId.isEmpty() && history.historyId == detailState_.historyId &&
+        history.workspaceId == workspace_ && history.archived == archived_) {
+        for (const auto& item : history.items) {
+            const auto& scope = item.batch.scope;
+            if (scope.historyId != history.historyId || scope.conversationId != selected_ || scope.workspaceId != workspace_ ||
+                std::none_of(turns_.cbegin(), turns_.cend(), [&](const auto& turn) {
+                    return turn.runId == scope.runId && turn.presetId == "user-question";
+                })) continue;
+            const auto digest = ports::userQuestionDigest(item.batch);
+            if (digest.isEmpty() || (item.submission && ports::userQuestionSubmissionDigest(item.batch, *item.submission).isEmpty()))
+                continue;
+            if (current && current->digest == digest) {
+                // A submission may have been saved just before the host closed.
+                current->submission = item.submission;
+                continue;
+            }
+            QString status;
+            switch (item.status) {
+            case ports::QuestionHistoryStatus::Answered: status = tr("已答复"); break;
+            case ports::QuestionHistoryStatus::Cancelled: status = tr("已取消"); break;
+            case ports::QuestionHistoryStatus::Interrupted: status = tr("已中断"); break;
+            case ports::QuestionHistoryStatus::Failed: status = tr("询问失败"); break;
+            case ports::QuestionHistoryStatus::Expired: status = tr("问题已失效"); break;
+            }
+            earlier.append({item.batch, digest, item.submission, false, false, status});
+        }
+    }
+    questions_->setQuestions(std::move(current), std::move(earlier));
     questions_->setEnabled(questionPending_.isEmpty() && !submitting_);
     composer_->setVisible(!questions_->ownsComposer());
     if (questions_->ownsComposer()) {

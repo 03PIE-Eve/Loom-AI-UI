@@ -73,7 +73,7 @@ void UserQuestionCard::setQuestions(std::optional<UserQuestionView> current, QVe
     }
     const auto currentDigest = current_ ? current_->digest : QByteArray{};
     const auto restored = currentDigest == oldDigest ? batches_->findData(selection) : -1;
-    batches_->setCurrentIndex(restored >= 0 ? restored : (current_ ? 0 : batches_->count() - 1));
+    batches_->setCurrentIndex(restored >= 0 ? restored : 0);
     batches_->setVisible(batches_->count() > 1);
     showPage();
     setVisible(current_.has_value() || !earlier_.isEmpty());

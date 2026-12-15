@@ -53,6 +53,7 @@ struct Connections {
     using Catalog = Connection<ports::ModelCatalogPort>;
     using Details = Connection<ports::SessionDetailsPort>;
     using Workflows = Connection<ports::WorkflowSessionPort>;
+    using QuestionHistory = Connection<ports::QuestionHistorySessionPort>;
     using Goals = Connection<ports::GoalSessionPort>;
     using History = Connection<ports::HistorySearchSessionPort>;
     using Titles = Connection<ports::TitleSessionPort>;
@@ -70,6 +71,7 @@ struct Connections {
     std::shared_ptr<Catalog> catalog = std::make_shared<Catalog>(&Workbench::bindModelCatalog);
     std::shared_ptr<Details> details = std::make_shared<Details>(&Workbench::bindDetails);
     std::shared_ptr<Workflows> workflows = std::make_shared<Workflows>(&Workbench::bindWorkflows);
+    std::shared_ptr<QuestionHistory> questionHistory = std::make_shared<QuestionHistory>(&Workbench::bindQuestionHistory);
     std::shared_ptr<Goals> goals = std::make_shared<Goals>(&Workbench::bindGoals);
     std::shared_ptr<History> history = std::make_shared<History>(&Workbench::bindHistorySearch);
     std::shared_ptr<Titles> titles = std::make_shared<Titles>(&Workbench::bindTitles);
@@ -89,6 +91,7 @@ struct Connections {
         catalog->bind(view);
         details->bind(view);
         workflows->bind(view);
+        questionHistory->bind(view);
         goals->bind(view);
         history->bind(view);
         titles->bind(view);
