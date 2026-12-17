@@ -1,4 +1,5 @@
 #include "workbench.hpp"
+#include <loom_ai/platform_tools.hpp>
 #include "files.hpp"
 #include "local_markdown_browser.hpp"
 #include "report.hpp"
@@ -29,6 +30,7 @@ QString resultType(const SessionTurn& turn)
         !turn.error.isEmpty() || turn.answer.trimmed().isEmpty()) return {};
     if (turn.presetId == "workflow-template") return QObject::tr("工作流报告");
     if (!turn.agent) return {};
+    if (turn.presetId == ports::platformPreset) return QObject::tr("平台能力结果");
     if (turn.presetId == "plan") return QObject::tr("计划");
     if (turn.presetId == "plan-review" && std::any_of(turn.events.cbegin(), turn.events.cend(),
         [](const auto& e) { return e.kind == "plan_step" && !e.id.isEmpty(); })) return QObject::tr("计划");
