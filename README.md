@@ -54,7 +54,7 @@
 
 ## 独立构建
 
-使用与 Workbench 契约 7 一致的 MSVC x64 工具链。设置 `PLUGIN_RUNTIME_WORKBENCH_SDK`、`PLUGIN_RUNTIME_QT5152_ROOT`、`LOOM_AI_CONTRACTS` 指向已安装的 SDK 0.4.0、Qt 5.15.2 和 LoomAiContracts 2.10.0 或兼容的更高版本。只需本仓源代码。
+使用与 Workbench 契约 8 一致的 MSVC x64 工具链。设置 `PLUGIN_RUNTIME_WORKBENCH_SDK`、`PLUGIN_RUNTIME_QT5152_ROOT`、`LOOM_AI_CONTRACTS` 指向已安装的 Workbench SDK 2.1.0（PluginRuntime 0.5.0）、Qt 5.15.2 和 LoomAiContracts 3.0.0。只需本仓源代码。
 
 ```powershell
 cmake --preset msvc-release

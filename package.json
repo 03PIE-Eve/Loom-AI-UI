@@ -1,9 +1,13 @@
 {
   "formatVersion": 2,
+  "lifecycle": "restartOnly",
+  "stateTransfer": false,
   "kind": "business",
   "name": "Loom AI UI",
   "publisher": "03PIE-Eve",
-  "categories": ["Workspace"],
+  "categories": [
+    "Workspace"
+  ],
   "description": "Conversation view for the Loom Start page.",
   "repository": "https://github.com/03PIE-Eve/Loom-AI-UI",
   "updateSource": {
