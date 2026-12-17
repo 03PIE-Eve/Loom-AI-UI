@@ -1,4 +1,5 @@
 #include "transcript.hpp"
+#include <loom_ai/platform_tools.hpp>
 #include "presentation.hpp"
 #include "local_markdown_browser.hpp"
 #include "report.hpp"
@@ -207,6 +208,7 @@ public:
         reviewArea = new QVBoxLayout;
         stack->addLayout(reviewArea);
         status = caption(this, {});
+        status->setObjectName("LoomAiTurnStatus");
         status->setWordWrap(true);
         stack->addWidget(status);
         retry = new QPushButton(tr("重试"), this);
@@ -253,11 +255,15 @@ public:
         hasAttachment = !turn.materialName.isEmpty();
         material->setVisible(sources.isEmpty() && hasAttachment);
         QStringList timeline;
+        QString platformStatus;
         QVector<loom_ai::ports::SessionEvent> steps;
         for (const auto& event : turn.events) {
             if (event.text.isEmpty()) continue;
             if (event.kind == "plan_step" && !event.id.isEmpty()) { steps.append(event); continue; }
-            timeline.append(event.kind.isEmpty() ? event.text : event.kind + " · " + event.text);
+            if (turn.presetId == loom_ai::ports::platformPreset && event.kind == "progress") {
+                platformStatus = event.text;
+                timeline.append(platformStatus);
+            } else timeline.append(event.kind.isEmpty() ? event.text : event.kind + " · " + event.text);
         }
         if (!std::equal(steps.cbegin(), steps.cend(), planSteps.cbegin(), planSteps.cend(), [](const auto& a, const auto& b) {
                 return a.id == b.id && a.text == b.text && a.checked == b.checked;
@@ -312,7 +318,9 @@ public:
         branch->setVisible(final && !raw.isEmpty());
         report->setVisible(final && !raw.isEmpty());
         copy->setVisible(!raw.isEmpty());
-        const auto message = turn.question ? tr("等待你的答复") : turn.cancelled ? tr("已停止") : turn.running ?
+        const auto message = turn.question ? tr("等待你的答复") :
+            turn.cancelled ? (turn.error.isEmpty() ? tr("已停止") : turn.error) :
+            turn.running && !platformStatus.isEmpty() ? platformStatus : turn.running ?
             (raw.isEmpty() ? tr("正在等待回复…") : tr("正在生成…")) : turn.error;
         status->setText(message);
         status->setVisible(!message.isEmpty() && action.isEmpty());
