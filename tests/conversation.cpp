@@ -1,7 +1,9 @@
 #include "workbench.hpp"
 #include "files.hpp"
+#include "connections.hpp"
 #include "workspace_search_view.hpp"
 #include "catalog_settings.hpp"
+#include <plugin_runtime/kernel.hpp>
 #include <plugin_runtime/qt/scheduler.hpp>
 
 #include <QApplication>
@@ -380,6 +382,7 @@ void settings()
     CHECK(!scene.sessions->observer);
 }
 
+/** @brief 模型目录延迟到达或重新绑定时，应保留草稿和原页面，旧请求不得更新列表。 */
 void modelDiscovery()
 {
     struct CatalogStub final : ModelCatalogPort {
@@ -403,11 +406,22 @@ void modelDiscovery()
         }
     };
     Scene scene;
+    scene.editor()->setPlainText("draft");
+    pr::Kernel kernel(scene.scheduler);
+    auto connection = std::make_shared<Connections::Catalog>(&Workbench::bindModelCatalog);
+    connection->bind(scene.view.get());
+    const auto runtime = kernel.registerPlugin("catalog-view", [connection](pr::Context context) {
+        auto child = connection->observe(context, modelCatalogKey);
+        return child.hasValue() ? pr::completedTask() : pr::failedTask(child.error());
+    }).value();
+    const auto owner = kernel.mount(runtime).value();
+    const auto ready = owner.whenActiveAfter();
+    CHECK(QTest::qWaitFor([&] { return ready.isReady(); }) && ready.tryResult()->hasValue());
+    const auto epoch = owner.snapshot().value().epoch;
     auto catalog = std::make_shared<CatalogStub>();
-    auto provider = scene.services.stage<ModelCatalogPort>({modelCatalogKey}, catalog).value();
+    auto provider = kernel.services().stage<ModelCatalogPort>({modelCatalogKey}, catalog).value();
     CHECK(provider.publish().hasValue());
-    auto bind = [&] { scene.view->bindModelCatalog(scene.services.find<ModelCatalogPort>({modelCatalogKey}).value()); };
-    bind();
+    CHECK(QTest::qWaitFor([&] { return provider.snapshot().value().committedLeases == 1; }));
     scene.button("LoomAiModel")->click();
     wait();
     auto* dialog = child<QDialog>(*scene.view, "LoomAiModelSettings");
@@ -452,24 +466,31 @@ void modelDiscovery()
     catalog->response.reject(pr::makeError(pr::ErrorCode::ConfigIo, "offline"));
     wait();
     CHECK(choices->count() == 1 && choices->itemText(0) == "replacement");
-    scene.view->bindModelCatalog({});
+    CHECK(provider.retire().hasValue());
+    const auto unused = provider.whenUnused();
+    CHECK(QTest::qWaitFor([&] { return unused.isReady(); }) && unused.tryResult()->hasValue());
+    CHECK(provider.release().hasValue());
     CHECK(!refresh->isEnabled() && choices->count() == 0);
     clear->setChecked(false);
     credential->setText("changed");
     CHECK(!refresh->isEnabled());
-    bind();
+    auto replacement = kernel.services().stage<ModelCatalogPort>({modelCatalogKey}, catalog).value();
+    CHECK(replacement.publish().hasValue());
+    CHECK(QTest::qWaitFor([&] { return refresh->isEnabled(); }));
+    CHECK(replacement.snapshot().value().committedLeases == 1 && owner.snapshot().value().epoch == epoch);
+    CHECK(scene.editor()->toPlainText() == "draft");
     endpoint->setText("https://example.invalid/v1/chat/completions");
     CHECK(!refresh->isEnabled() && credential->text().isEmpty());
     endpoint->setText("http://127.0.0.1:8010/v1/chat/completions");
     refresh->click();
     wait();
     CHECK(catalog->key && catalog->key->isEmpty() && catalog->endpoint == endpoint->text());
-    scene.view->bindModelCatalog({});
+    connection->bind(nullptr);
     CHECK(catalog->token.isCancellationRequested() && !refresh->isEnabled());
     catalog->response.resolve(QStringList{"retired"});
     wait();
     CHECK(choices->count() == 0 && !refresh->isEnabled());
-    bind();
+    connection->bind(scene.view.get());
     credential->setText("one-shot");
     refresh->click();
     wait();
@@ -478,9 +499,10 @@ void modelDiscovery()
     catalog->response.resolve(QStringList{"closed"});
     wait();
     CHECK(scene.models->current().revision == 1 && catalog->calls == 6);
-    scene.view->bindModelCatalog({});
-    (void)provider.retire();
-    (void)provider.release();
+    scene.view.reset();
+    const auto closed = kernel.close();
+    CHECK(QTest::qWaitFor([&] { return closed.isReady(); }) && closed.tryResult()->value().quiescent);
+    CHECK(replacement.retire().hasValue() && replacement.release().hasValue());
 }
 
 void catalog()
