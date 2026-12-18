@@ -1,7 +1,12 @@
+/** @file conversation.cpp
+ * @brief 使用本地端口替身和离屏窗口验证会话交互及视图寿命。
+ */
 #include "workbench.hpp"
 #include "files.hpp"
+#include "connections.hpp"
 #include "workspace_search_view.hpp"
 #include "catalog_settings.hpp"
+#include <plugin_runtime/kernel.hpp>
 #include <plugin_runtime/qt/scheduler.hpp>
 
 #include <QApplication>
@@ -380,8 +385,10 @@ void settings()
     CHECK(!scene.sessions->observer);
 }
 
+/** @brief 模型目录延迟到达或重新绑定时，应保留草稿和原页面，旧请求不得更新列表。 */
 void modelDiscovery()
 {
+    /** @brief 由用例决定响应时间，模拟目录服务在视图重挂前后的回调。 */
     struct CatalogStub final : ModelCatalogPort {
         std::optional<QByteArray> key;
         QString endpoint;
@@ -403,11 +410,22 @@ void modelDiscovery()
         }
     };
     Scene scene;
+    scene.editor()->setPlainText("draft");
+    pr::Kernel kernel(scene.scheduler);
+    auto connection = std::make_shared<Connections::Catalog>(&Workbench::bindModelCatalog);
+    connection->bind(scene.view.get());
+    const auto runtime = kernel.registerPlugin("catalog-view", [connection](pr::Context context) {
+        auto child = connection->observe(context, modelCatalogKey);
+        return child.hasValue() ? pr::completedTask() : pr::failedTask(child.error());
+    }).value();
+    const auto owner = kernel.mount(runtime).value();
+    const auto ready = owner.whenActiveAfter();
+    CHECK(QTest::qWaitFor([&] { return ready.isReady(); }) && ready.tryResult()->hasValue());
+    const auto epoch = owner.snapshot().value().epoch;
     auto catalog = std::make_shared<CatalogStub>();
-    auto provider = scene.services.stage<ModelCatalogPort>({modelCatalogKey}, catalog).value();
+    auto provider = kernel.services().stage<ModelCatalogPort>({modelCatalogKey}, catalog).value();
     CHECK(provider.publish().hasValue());
-    auto bind = [&] { scene.view->bindModelCatalog(scene.services.find<ModelCatalogPort>({modelCatalogKey}).value()); };
-    bind();
+    CHECK(QTest::qWaitFor([&] { return provider.snapshot().value().committedLeases == 1; }));
     scene.button("LoomAiModel")->click();
     wait();
     auto* dialog = child<QDialog>(*scene.view, "LoomAiModelSettings");
@@ -452,24 +470,31 @@ void modelDiscovery()
     catalog->response.reject(pr::makeError(pr::ErrorCode::ConfigIo, "offline"));
     wait();
     CHECK(choices->count() == 1 && choices->itemText(0) == "replacement");
-    scene.view->bindModelCatalog({});
+    CHECK(provider.retire().hasValue());
+    const auto unused = provider.whenUnused();
+    CHECK(QTest::qWaitFor([&] { return unused.isReady(); }) && unused.tryResult()->hasValue());
+    CHECK(provider.release().hasValue());
     CHECK(!refresh->isEnabled() && choices->count() == 0);
     clear->setChecked(false);
     credential->setText("changed");
     CHECK(!refresh->isEnabled());
-    bind();
+    auto replacement = kernel.services().stage<ModelCatalogPort>({modelCatalogKey}, catalog).value();
+    CHECK(replacement.publish().hasValue());
+    CHECK(QTest::qWaitFor([&] { return refresh->isEnabled(); }));
+    CHECK(replacement.snapshot().value().committedLeases == 1 && owner.snapshot().value().epoch == epoch);
+    CHECK(scene.editor()->toPlainText() == "draft");
     endpoint->setText("https://example.invalid/v1/chat/completions");
     CHECK(!refresh->isEnabled() && credential->text().isEmpty());
     endpoint->setText("http://127.0.0.1:8010/v1/chat/completions");
     refresh->click();
     wait();
     CHECK(catalog->key && catalog->key->isEmpty() && catalog->endpoint == endpoint->text());
-    scene.view->bindModelCatalog({});
+    connection->bind(nullptr);
     CHECK(catalog->token.isCancellationRequested() && !refresh->isEnabled());
     catalog->response.resolve(QStringList{"retired"});
     wait();
     CHECK(choices->count() == 0 && !refresh->isEnabled());
-    bind();
+    connection->bind(scene.view.get());
     credential->setText("one-shot");
     refresh->click();
     wait();
@@ -478,9 +503,10 @@ void modelDiscovery()
     catalog->response.resolve(QStringList{"closed"});
     wait();
     CHECK(scene.models->current().revision == 1 && catalog->calls == 6);
-    scene.view->bindModelCatalog({});
-    (void)provider.retire();
-    (void)provider.release();
+    scene.view.reset();
+    const auto closed = kernel.close();
+    CHECK(QTest::qWaitFor([&] { return closed.isReady(); }) && closed.tryResult()->value().quiescent);
+    CHECK(replacement.retire().hasValue() && replacement.release().hasValue());
 }
 
 void catalog()
@@ -3310,6 +3336,7 @@ struct ReminderStub final : ReminderSessionPort {
     }
 };
 
+/** @brief 等待提醒回执、审批窗口与服务撤销完成，再核对各次变更和草稿。 */
 void reminders()
 {
     Scene scene;
@@ -3329,97 +3356,101 @@ void reminders()
     scene.view->bindReminders(scene.services.find<ReminderSessionPort>({reminderSessionKey}).value());
     scene.editor()->setPlainText("/reminder");
     scene.button("LoomAiSend")->click();
-    wait();
-    auto* dlg = child<QDialog>(*scene.view, "LoomAiReminderDialog");
+    QPointer<QDialog> dlg = child<QDialog>(*scene.view, "LoomAiReminderDialog");
     auto* title = child<QLineEdit>(*dlg, "LoomAiReminderTitle");
     auto* body = child<QPlainTextEdit>(*dlg, "LoomAiReminderPrompt");
     auto fill = [&] { title->setText("事项"); body->setPlainText("核对报告"); };
     fill();
     auto* create = scene.button("LoomAiCreateReminder");
     auto& changes = service->changes;
+    // 替身先记录动作，界面收到异步回执后才允许下一次点击。
+    auto awaitChange = [&](int count) {
+        CHECK(QTest::qWaitFor([&] { return changes.size() == count && dlg && dlg->isEnabled(); }));
+    };
     create->click();
-    wait();
+    awaitChange(1);
+    CHECK(title->text().isEmpty() && body->toPlainText().isEmpty());
     CHECK(changes.size() == 1 && changes[0].action == ReminderAction::Create);
     CHECK(changes[0].edit.timing && changes[0].edit.timing->firstAtUtcMs > 0 && !changes[0].edit.timing->calendar);
-    CHECK(title->text().isEmpty() && body->toPlainText().isEmpty());
     fill();
     auto* kind = child<QComboBox>(*dlg, "LoomAiReminderKind");
     kind->setCurrentIndex(kind->findData("weekly"));
     child<QCheckBox>(*dlg, "LoomAiReminderDay3")->setChecked(true);
     create->click();
-    wait();
+    awaitChange(2);
     CHECK(changes.size() == 2 && changes.last().edit.timing->calendar);
     CHECK(changes.last().edit.timing->calendar->kind == ReminderCalendarKind::Weekly);
     CHECK(changes.last().edit.timing->calendar->weekdays & 4);
     child<QListWidget>(*dlg, "LoomAiReminderSchedules")->setCurrentRow(0);
     scene.button("LoomAiEditReminder")->click();
-    wait();
     child<QLineEdit>(*dlg, "LoomAiReminderEditTitle")->setText("已改");
     scene.button("LoomAiSaveReminderEdit")->click();
-    wait();
+    awaitChange(3);
     CHECK(changes.size() == 3 && changes.last().action == ReminderAction::Edit);
     CHECK(changes.last().expected && changes.last().expected->entry.definition.id == "id");
     CHECK(changes.last().edit.title == "已改" && !changes.last().edit.timing);
     scene.button("LoomAiCancelReminder")->click();
-    wait();
     scene.button("LoomAiReject")->click();
-    wait();
+    CHECK(QTest::qWaitFor([&] { return !dlg->findChild<QDialog*>("LoomAiReminderCancelConfirm"); }));
     CHECK(changes.size() == 3);
     scene.button("LoomAiCancelReminder")->click();
-    wait();
     scene.button("LoomAiApprove")->click();
-    wait();
+    awaitChange(4);
     CHECK(changes.size() == 4 && changes.last().action == ReminderAction::Cancel);
+    auto review = [&] { return dlg->findChild<QDialog*>("LoomAiReminderProposalReview"); };
     auto suggest = [&] {
+        const auto expected = service->suggestions + 1;
         scene.button("LoomAiManageReminderByText")->click();
-        wait();
         auto* refs = child<QPlainTextEdit>(*dlg, "LoomAiReminderProposalReferences");
         CHECK(refs->toPlainText() == "R1 · 活动提醒");
         CHECK(child<QLabel>(*dlg, "LoomAiReminderProposalScope")->text().contains(scene.models->route.endpoint));
         child<QPlainTextEdit>(*dlg, "LoomAiReminderProposalInput")->setPlainText("改为每天");
         child<QCheckBox>(*dlg, "LoomAiReminderProposalUseExactTime")->setChecked(true);
         scene.button("LoomAiSendReminderProposal")->click();
-        wait();
+        CHECK(QTest::qWaitFor([&] {
+            return service->suggestions == expected && (service->delayed || review());
+        }));
     };
     suggest();
     CHECK(service->suggestions == 1 && changes.size() == 4);
     CHECK(child<QPlainTextEdit>(*dlg, "LoomAiReminderProposalDetails")->toPlainText().contains("Asia/Shanghai"));
-    child<QDialog>(*dlg, "LoomAiReminderProposalReview")->reject();
-    wait();
+    review()->reject();
+    CHECK(QTest::qWaitFor([&] { return !review(); }));
     CHECK(changes.size() == 4);
     service->delayed = true;
     suggest();
     state.proposalAvailable = false;
-    QTest::qWait(1120);
+    // 先观察到定时刷新收回提议入口，再交付延迟结果。
+    CHECK(QTest::qWaitFor([&] { return scene.button("LoomAiManageReminderByText")->isHidden(); }));
     state.proposalAvailable = true;
     service->delayed = false;
     service->pending.resolve();
-    wait();
+    CHECK(QTest::qWaitFor([&] { return review() != nullptr; }));
     service->pending = pr::Promise<void>();
     scene.button("LoomAiConfirmReminderProposal")->click();
-    wait();
+    awaitChange(5);
     CHECK(changes.size() == 5 && changes.last().action == ReminderAction::Edit && changes.last().id == "id");
     CHECK(changes.last().edit.title == "新标题");
+    CHECK(QTest::qWaitFor([&] { return !review(); }));
     suggest();
     ++scene.models->route.revision;
     scene.button("LoomAiConfirmReminderProposal")->click();
-    wait();
+    CHECK(QTest::qWaitFor([&] { return !review(); }));
     CHECK(changes.size() == 5);
     scene.editor()->setPlainText("原草稿");
     scene.button("LoomAiUseReminder")->click();
-    wait();
+    CHECK(QTest::qWaitFor([&] { return !dlg; }));
     CHECK(scene.editor()->toPlainText() == "原草稿\n提醒文本" && port.submissions.isEmpty());
     scene.editor()->setPlainText("/reminder");
     scene.button("LoomAiSend")->click();
-    wait();
     dlg = child<QDialog>(*scene.view, "LoomAiReminderDialog");
     service->delayed = true;
     suggest();
     scene.view->bindReminders({});
-    wait();
+    CHECK(QTest::qWaitFor([&] { return !dlg; }));
     CHECK(service->cancellation.isCancellationRequested() && !scene.view->findChild<QDialog*>("LoomAiReminderDialog"));
     service->pending.resolve();
-    wait();
+    CHECK(QTest::qWaitFor([&] { return provider.snapshot().value().activeCalls == 0; }));
     CHECK(changes.size() == 5 && port.submissions.isEmpty());
     (void)provider.retire();
     (void)provider.release();

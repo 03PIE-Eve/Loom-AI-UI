@@ -1,5 +1,7 @@
 # Loom AI UI
 
+0.14.0 适用于 Loom 2.2.0（工作台契约 9）。请从 LLM 入口审阅同批的 UI 和 Session 配套包，换版后重启工作台。契约 8 的原生包无法混装。
+
 安装可选的[能力桥](https://github.com/03PIE-Eve/Loom-AI-Capability-Bridge)并在工作区开放业务能力后，Agent 预设会出现「调用平台能力」。会话流显示运行进度。业务执行和向模型发送结果分别确认。关闭抽屉只结束订阅，重新打开不会重复执行。
 
 0.11.1 支持在询问卡片中翻看同一会话的历史问题与已提交答复。历史批次只读，不能重发或取消，当轮待答问题可切回继续。未安装可选询问历史服务时仍可答复当前问题。
@@ -56,7 +58,7 @@
 
 ## 独立构建
 
-使用与 Workbench 契约 8 一致的 MSVC x64 工具链。设置 `PLUGIN_RUNTIME_WORKBENCH_SDK`、`PLUGIN_RUNTIME_QT5152_ROOT`、`LOOM_AI_CONTRACTS` 指向已安装的 Workbench SDK 2.1.0（PluginRuntime 0.5.0）、Qt 5.15.2 和 LoomAiContracts 3.1.0。只需本仓源代码。
+使用与 Workbench 契约 9 一致的 MSVC x64 工具链。设置 `PLUGIN_RUNTIME_WORKBENCH_SDK`、`PLUGIN_RUNTIME_QT5152_ROOT`、`LOOM_AI_CONTRACTS` 指向已安装的 Workbench SDK 2.2.0（PluginRuntime 1.0.0）、Qt 5.15.2 和 LoomAiContracts 3.2.0。可选服务使用 SDK 提供的 `plugin_runtime/composition.hpp`。独立测试使用本地替身，无需启动模型。
 
 ```powershell
 cmake --preset msvc-release
