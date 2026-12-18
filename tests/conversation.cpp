@@ -1,3 +1,6 @@
+/** @file conversation.cpp
+ * @brief 使用本地端口替身和离屏窗口验证会话交互及视图寿命。
+ */
 #include "workbench.hpp"
 #include "files.hpp"
 #include "connections.hpp"
@@ -385,6 +388,7 @@ void settings()
 /** @brief 模型目录延迟到达或重新绑定时，应保留草稿和原页面，旧请求不得更新列表。 */
 void modelDiscovery()
 {
+    /** @brief 由用例决定响应时间，模拟目录服务在视图重挂前后的回调。 */
     struct CatalogStub final : ModelCatalogPort {
         std::optional<QByteArray> key;
         QString endpoint;
