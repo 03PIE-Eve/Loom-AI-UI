@@ -3364,10 +3364,12 @@ void reminders()
     auto* create = scene.button("LoomAiCreateReminder");
     auto& changes = service->changes;
     create->click();
-    wait();
+    // 等待提交完成后的表单刷新，避免慢机器上只观察到动作入队。
+    CHECK(QTest::qWaitFor([&] {
+        return changes.size() == 1 && title->text().isEmpty() && body->toPlainText().isEmpty();
+    }));
     CHECK(changes.size() == 1 && changes[0].action == ReminderAction::Create);
     CHECK(changes[0].edit.timing && changes[0].edit.timing->firstAtUtcMs > 0 && !changes[0].edit.timing->calendar);
-    CHECK(title->text().isEmpty() && body->toPlainText().isEmpty());
     fill();
     auto* kind = child<QComboBox>(*dlg, "LoomAiReminderKind");
     kind->setCurrentIndex(kind->findData("weekly"));
