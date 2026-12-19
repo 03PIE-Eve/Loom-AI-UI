@@ -28,6 +28,8 @@
 
 ### 窗口内合成
 
+桌面把系统高对比度或关闭透明效果的状态合并成窗口提示 `PluginRuntimeReducedTransparency`。视图显示时读取并监听该提示，收起时停止监听。开启时使用实色面板，撤掉磨砂遮罩并跳过淡入。恢复透明后根据当前几何重新发布。这样会话插件不需要读取平台偏好，也不会把「减少动效」误当成关闭所有透明材质。
+
 `GlassMap` 监听当前视图、受跟踪控件及其裁剪祖先。每轮事件循环合并发布一次可见区域。面板与气泡分别提供 `PluginRuntimeStartPageGlass`、`PluginRuntimeStartPageBubbles` 两个 `QRegion`。桌面按同一帧的流体背景合成，不抓取其他窗口。遮罩移动时沿用当前帧。旧视图移除后旧属性不再影响新视图。
 
 `PluginRuntimeStartPageOverview` 允许打开紧凑扩展区，`PluginRuntimeStartPageFooter` 预留 24 个逻辑像素。底部中央由桌面处理抽屉，左端显示输入与输出用量。未报告时按文字类别粗估并标记「≈」。圆环按可见文本估算，以原型的 32,768 为示例刻度，不代表模型上下文上限。

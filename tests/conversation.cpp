@@ -250,6 +250,14 @@ struct Scene {
     }
     QPushButton* button(const char* id) { return child<QPushButton>(*view, id); }
     QPlainTextEdit* editor() { return child<QPlainTextEdit>(*view, "LoomAiComposer"); }
+    /** @brief 对话框或页面关闭后显式恢复测试窗口的键盘焦点，兼容没有窗口管理器的 X11。 */
+    void focusEditor()
+    {
+        QApplication::setActiveWindow(view.get());
+        auto* input = editor();
+        input->setFocus();
+        CHECK(QTest::qWaitFor([&] { return input->hasFocus(); }));
+    }
     QString activity() const
     {
         const auto value = view->property("PluginRuntimeStartPageActivity");
@@ -288,6 +296,9 @@ void overviewControls()
     CHECK(mic->isChecked() && !policy->isChecked());
     auto* voice = child<QFrame>(*scene.view, "LoomAiVoicePanel");
     CHECK(voice->isVisible());
+    QWidget otherWindow;
+    QTest::keyClick(&otherWindow, Qt::Key_Escape);
+    CHECK(voice->isVisible() && mic->isChecked());
     QTest::keyClick(voice, Qt::Key_Escape);
     CHECK(!voice->isVisible() && !mic->isChecked());
     model->click();
@@ -369,6 +380,15 @@ void overviewLayout()
         return bubbles().contains(box(prompt).center()) && bubbles().contains(box(reply).center());
     }));
     CHECK(usage->accessibleName().contains("25") && usage->accessibleName().contains("≈ 3"));
+    const auto transparentSheet = root->styleSheet();
+    root->setProperty("PluginRuntimeReducedTransparency", true);
+    CHECK(QTest::qWaitFor([&] { return panels().isEmpty() && bubbles().isEmpty(); }));
+    CHECK(root->styleSheet() != transparentSheet && !composer->graphicsEffect());
+    root->setProperty("PluginRuntimeReducedTransparency", false);
+    CHECK(QTest::qWaitFor([&] {
+        return panels().contains(box(composer).center()) && bubbles().contains(box(reply).center());
+    }));
+    CHECK(root->styleSheet() == transparentSheet);
     scene.button("LoomAiSessionsToggle")->click();
     for (int span : {1120, 660, 440, 330}) {
         root->resize(span, 530);
@@ -389,7 +409,11 @@ void overviewLayout()
     CHECK(QTest::qWaitFor([&] { return bubbles().isEmpty(); }));
     root->hide();
     CHECK(QTest::qWaitFor([&] { return panels().isEmpty(); }));
+    root->setProperty("PluginRuntimeReducedTransparency", true);
     root->show();
+    wait();
+    CHECK(panels().isEmpty() && root->styleSheet() != transparentSheet);
+    root->setProperty("PluginRuntimeReducedTransparency", false);
     CHECK(QTest::qWaitFor([&] { return panels().contains(box(composer).center()); }));
 }
 
@@ -1930,15 +1954,14 @@ void workspaceReviewConsent()
     CHECK(provider.publish().hasValue() && files.publish().hasValue());
     scene.view->bindDirectoryReferences(scene.services.find<DirectoryReferenceSessionPort>({directoryReferenceSessionKey}).value());
     scene.view->files()->mount(browser, lifetime.token(), scene.services.find<WorkspaceFilesPort>({workspaceFilesKey}).value());
-    scene.view->activateWindow();
-    editor->setFocus();
+    scene.focusEditor();
     editor->moveCursor(QTextCursor::End);
-    wait();
     editor->insertPlainText(" @do");
-    wait();
+    auto* candidates = child<QListWidget>(*scene.view, "LoomAiComposerMenu");
+    CHECK(QTest::qWaitFor([&] { return candidates->isVisible() && candidates->currentItem() &&
+                                      candidates->currentItem()->text() == "docs/"; }));
     QTest::keyClick(editor, Qt::Key_Return);
-    wait();
-    CHECK(editor->toPlainText().trimmed() == "请解释 @docs/");
+    CHECK(QTest::qWaitFor([&] { return editor->toPlainText().trimmed() == "请解释 @docs/"; }));
     scene.button("LoomAiFiles")->click();
     wait();
     browser.callbacks.attachmentSelected(browser.scope.revision, "file.md", QByteArray(64, 'a'));
@@ -2165,11 +2188,10 @@ void completions()
     Scene scene;
     auto& port = *scene.sessions;
     auto* editor = scene.editor();
-    editor->setFocus();
+    scene.focusEditor();
     editor->insertPlainText("/model");
-    wait();
     auto* choices = child<QListWidget>(*scene.view, "LoomAiComposerMenu");
-    CHECK(choices->isVisible() && choices->count() == 1);
+    CHECK(QTest::qWaitFor([&] { return choices->isVisible() && choices->count() == 1; }));
     QTest::keyClick(editor, Qt::Key_Return);
     wait();
     CHECK(editor->toPlainText().isEmpty() && choices->isHidden());
@@ -2177,9 +2199,7 @@ void completions()
     CHECK(model->isVisible());
     model->reject();
     wait();
-    scene.view->activateWindow();
-    editor->setFocus();
-    wait();
+    scene.focusEditor();
     auto directory = std::make_shared<DirectoryStub>();
     auto provider = scene.services.stage<WorkspaceFilesPort>({workspaceFilesKey}, directory).value();
     CHECK(provider.publish().hasValue());
@@ -2195,13 +2215,11 @@ void completions()
     scene.button("LoomAiSend")->click();
     wait();
     editor->insertPlainText("在此查找 @do");
-    wait();
-    CHECK(choices->isVisible() && choices->count() == 1);
+    CHECK(QTest::qWaitFor([&] { return choices->isVisible() && choices->count() == 1 && choices->currentItem(); }));
     CHECK(choices->currentItem()->text() == "docs/");
     QTest::keyClick(editor, Qt::Key_Tab);
-    wait();
+    CHECK(QTest::qWaitFor([&] { return choices->currentItem() && choices->currentItem()->text() == "manual/"; }));
     CHECK(directory->requested.size() == 2 && directory->requested.last() == "docs");
-    CHECK(choices->currentItem()->text() == "manual/");
     QTest::keyClick(editor, Qt::Key_Return);
     wait();
     CHECK(scene.button("LoomAiMode")->isChecked());

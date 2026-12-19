@@ -31,6 +31,13 @@ GlassMap::GlassMap(QWidget* root) : QObject(root), root_(root)
     root->installEventFilter(this);
 }
 
+void GlassMap::setSolid(bool solid)
+{
+    if (solid_ == solid) return;
+    solid_ = solid;
+    schedule();
+}
+
 void GlassMap::watch(QWidget* widget, Surface surface)
 {
     items_.append({widget, surface});
@@ -69,6 +76,7 @@ void GlassMap::publish()
                                 [](const Entry& item) { return !item.widget; }), items_.end());
     QRegion panels, messages;
     for (const auto& item : items_) {
+        if (solid_) break;
         auto* widget = item.widget.data();
         if (!widget->isVisible() || !root_->isAncestorOf(widget) || widget->window() != root_->window()) continue;
         const QRect box(widget->mapTo(root_, QPoint()), widget->size());

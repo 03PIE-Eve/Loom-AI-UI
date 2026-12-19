@@ -285,8 +285,9 @@ QDialog* confirmation(QWidget* owner, const QString& title, const QString& body,
     return dialog;
 }
 
-QString sheet(bool dark)
+QString sheet(bool dark, bool solid)
 {
+    const auto surface = dark ? "#292929" : "#ffffff";
     // 所有样式限定在会话控件，保留系统对话框的窗口边框。
     const auto base = QStringLiteral(R"(
         QFrame#LoomAiPlanReview, QFrame#LoomAiUserQuestion {
@@ -422,7 +423,7 @@ QString sheet(bool dark)
         QDialog#LoomAiModelSettings QPushButton#LoomAiSaveModel, QDialog#LoomAiSummary QPushButton#LoomAiApplySummary:enabled,
         QDialog[confirmation="true"] QPushButton#LoomAiApprove { background:%5; color:white; }
         QDialog#LoomAiSummary QPushButton:disabled, QDialog#LoomAiSummary QComboBox:disabled { color:%6; background:transparent; }
-    )").arg(dark ? "rgba(28,30,33,222)" : "rgba(253,253,254,234)",
+    )").arg(solid ? surface : dark ? "rgba(28,30,33,222)" : "rgba(253,253,254,234)",
              dark ? "rgba(255,255,255,46)" : "rgba(20,35,47,44)",
              dark ? "#e9e9eb" : "#242930",
              dark ? "rgba(255,255,255,23)" : "rgba(20,35,47,17)",
@@ -448,14 +449,14 @@ QString sheet(bool dark)
         QPushButton#LoomAiPolicy { background:%7; }
         QFrame#LoomAiToolApproval { background:%8; border:1px solid #cf9a57; border-radius:9px; }
         QPushButton#LoomAiFullAccess:disabled { color:%9; }
-    )").arg(dark ? "rgba(14,14,14,59)" : "rgba(255,255,255,133)",
+    )").arg(solid ? surface : dark ? "rgba(14,14,14,59)" : "rgba(255,255,255,133)",
              dark ? "rgba(255,255,255,46)" : "rgba(0,0,0,38)",
-             dark ? "rgba(18,18,18,110)" : "rgba(255,255,255,163)",
+             solid ? surface : dark ? "rgba(18,18,18,110)" : "rgba(255,255,255,163)",
              dark ? "rgba(255,255,255,38)" : "rgba(0,0,0,33)",
-             dark ? "rgba(33,37,43,245)" : "rgba(247,248,251,245)",
+             solid ? surface : dark ? "rgba(33,37,43,245)" : "rgba(247,248,251,245)",
              dark ? "#41464d" : "#cbd2de",
              dark ? "rgba(40,40,41,184)" : "rgba(237,240,244,184)",
-             dark ? "rgba(46,40,32,218)" : "rgba(255,248,235,224)",
+             solid ? (dark ? "#2e2820" : "#fff8eb") : dark ? "rgba(46,40,32,218)" : "rgba(255,248,235,224)",
              dark ? "#e8ba91" : "#96572c");
 }
 } // namespace loom::chat

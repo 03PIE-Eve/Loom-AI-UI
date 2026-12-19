@@ -350,6 +350,7 @@ private:
     UsageMeter* usage_ = nullptr;
     qreal progress_ = 0;
     std::optional<bool> dark_;
+    QPointer<QWidget> appearanceHost_;
     Sidebar* sidebar_ = nullptr;
     QPushButton* toggle_ = nullptr;
     QPushButton *mode_ = nullptr, *directory_ = nullptr, *scopeSearch_ = nullptr;

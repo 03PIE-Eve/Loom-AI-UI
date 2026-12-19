@@ -13,6 +13,7 @@
 #include "user_question_card.hpp"
 
 #include <QAbstractTextDocumentLayout>
+#include <QDynamicPropertyChangeEvent>
 #include <QFrame>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
@@ -189,6 +190,7 @@ Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Sche
 
 Workbench::~Workbench()
 {
+    if (appearanceHost_) appearanceHost_->removeEventFilter(this);
     controls_->dismiss();
     closeResults();
     revokeFileReview();
@@ -274,6 +276,9 @@ void Workbench::paintEvent(QPaintEvent* event)
 bool Workbench::eventFilter(QObject* watched, QEvent* event)
 {
     const auto type = event->type();
+    if (watched == appearanceHost_ && type == QEvent::DynamicPropertyChange &&
+        static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName() == "PluginRuntimeReducedTransparency")
+        applyTheme();
     if ((watched == composer_ || watched == column_) &&
         (type == QEvent::Show || type == QEvent::Move || type == QEvent::Resize || type == QEvent::LayoutRequest) &&
         composer_->isVisible()) {
@@ -293,6 +298,8 @@ void Workbench::resizeEvent(QResizeEvent* event)
 void Workbench::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
+    appearanceHost_ = window();
+    appearanceHost_->installEventFilter(this);
     applyTheme();
     layoutContent();
     refreshModel();
@@ -301,6 +308,8 @@ void Workbench::showEvent(QShowEvent* event)
 
 void Workbench::hideEvent(QHideEvent* event)
 {
+    if (appearanceHost_) appearanceHost_->removeEventFilter(this);
+    appearanceHost_ = nullptr;
     slide_->stop();
     progress_ = open_ ? 1. : 0.;
     composer_->setGraphicsEffect(nullptr);
@@ -325,10 +334,13 @@ void Workbench::applyTheme()
 {
     const auto surface = parentWidget() ? parentWidget()->palette() : palette();
     const bool dark = surface.color(QPalette::Window).lightness() < 128;
-    if (dark_ && *dark_ == dark) return;
+    const bool solid = window()->property("PluginRuntimeReducedTransparency").toBool();
+    if (dark_ && *dark_ == dark && glass_->solid() == solid) return;
     dark_ = dark;
+    glass_->setSolid(solid);
+    if (solid) composer_->setGraphicsEffect(nullptr);
     setProperty("loomAiDark", dark);
-    setStyleSheet(sheet(dark));
+    setStyleSheet(sheet(dark, solid));
 }
 
 void Workbench::layoutContent()

@@ -347,8 +347,10 @@ bool ComposerControls::eventFilter(QObject* object, QEvent* event)
     if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::TouchBegin) {
         auto* target = qobject_cast<QWidget*>(object);
         if (target && target != anchor_ && target != active_ && !active_->isAncestorOf(target)) dismiss();
-    } else if (event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape &&
-               QApplication::activeWindow() == view_.window()) {
+    } else if (event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
+        // 只处理投递给本窗口的按键，避免在切换窗口时吞掉其他对话框的 Esc。
+        const auto* target = qobject_cast<QWidget*>(object);
+        if (!target || target->window() != view_.window()) return false;
         auto* anchor = anchor_;
         dismiss();
         anchor->setFocus(Qt::ShortcutFocusReason);
