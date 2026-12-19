@@ -53,6 +53,8 @@ UserQuestionCard::UserQuestionCard(QWidget* parent) : QFrame(parent)
     body_->setContentsMargins(0, 0, 0, 0);
     layout->addLayout(body_);
     connect(batches_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] { showPage(); });
+    // 空卡片不参与首次取图的布局，收到首批问题后再交由 Qt 排版。
+    layout->setEnabled(false);
     hide();
 }
 
@@ -60,6 +62,7 @@ void UserQuestionCard::setQuestions(std::optional<UserQuestionView> current, QVe
 {
     if (current_.has_value() == current.has_value() && (!current || sameView(*current_, *current)) &&
         std::equal(earlier.begin(), earlier.end(), earlier_.begin(), earlier_.end(), sameView)) return;
+    layout()->setEnabled(true);
     const auto oldDigest = current_ ? current_->digest : QByteArray{};
     const auto selection = batches_->currentData().toByteArray();
     current_ = std::move(current);

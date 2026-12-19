@@ -150,6 +150,8 @@ ComposerControls::ComposerControls(Workbench& view, QPushButton* add, QVBoxLayou
     auto* layout = new QVBoxLayout(voicePanel_);
     layout->setContentsMargins(10, 8, 10, 8);
     layout->addWidget(new QLabel(tr("语音输入尚未接入"), voicePanel_));
+    // Qt 5 为输入框模糊取图时也会向隐藏子控件派发尺寸事件。浮层到首次定位时才排版。
+    for (auto* panel : {policyPanel_, modelPanel_, voicePanel_}) panel->layout()->setEnabled(false);
     for (auto* button : {policy_, view_.model_, mic_}) button->setCheckable(true);
     connect(model, &QPushButton::clicked, this, [this] {
         if (active_ != modelPanel_) view_.refreshModel();
@@ -321,6 +323,7 @@ void ComposerControls::toggle(QFrame* panel, QPushButton* anchor)
     active_ = panel;
     anchor_ = anchor;
     anchor->setChecked(true);
+    panel->layout()->setEnabled(true);
     position();
     panel->raise();
     panel->show();

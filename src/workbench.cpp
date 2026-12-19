@@ -112,6 +112,8 @@ Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Sche
     sidebar_ = new Sidebar(this, [this](ports::SessionCommand input) { command(std::move(input)); },
                            [this](QMenu* menu) { addSessionSettings(menu); });
     sidebar_->hide();
+    // 收起时只更新侧栏外框和会话数据，内部布局从首次展开开始工作。
+    sidebar_->layout()->setEnabled(false);
     glass_->watch(sidebar_, GlassMap::Surface::Sidebar);
     glass_->watch(questions_);
     buildComposer();
@@ -386,6 +388,7 @@ void Workbench::layoutContent()
 
 void Workbench::setSidebar(bool open, bool animate)
 {
+    if (open) sidebar_->layout()->setEnabled(true);
     if (open && width() < 920) {
         files_->hidePanel();
         if (deliverablesDialog_) deliverablesDialog_->reject();

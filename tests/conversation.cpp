@@ -22,6 +22,7 @@
 #include <QFileDialog>
 #include <QFontDatabase>
 #include <QLabel>
+#include <QLayout>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
@@ -265,6 +266,34 @@ struct Scene {
         return value.toString();
     }
 };
+
+/** @brief Qt 为入场模糊取图时也会派发隐藏控件的尺寸事件。仅首次使用才布局。 */
+void firstPanelLayout()
+{
+    Scene scene;
+    auto* composer = child<QFrame>(*scene.view, "LoomAiComposerCard");
+    CHECK(!composer->grab().isNull());
+    for (const auto* id : {"LoomAiPolicyPanel", "LoomAiModelPanel", "LoomAiVoicePanel",
+                           "LoomAiSidebar", "LoomAiUserQuestion"}) {
+        auto* panel = child<QFrame>(*scene.view, id);
+        CHECK(panel->isHidden() && panel->layout()->geometry().isEmpty());
+    }
+
+    const auto checkPanel = [&](const char* button, const char* id) {
+        auto* panel = child<QFrame>(*scene.view, id);
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            scene.button(button)->click();
+            wait();
+            CHECK(panel->isVisible() && panel->layout()->geometry() == panel->contentsRect());
+            scene.button(button)->click();
+            CHECK(panel->isHidden());
+        }
+    };
+    checkPanel("LoomAiPolicy", "LoomAiPolicyPanel");
+    checkPanel("LoomAiModel", "LoomAiModelPanel");
+    checkPanel("LoomAiMic", "LoomAiVoicePanel");
+    checkPanel("LoomAiSessionsToggle", "LoomAiSidebar");
+}
 
 /** @brief 同一时刻只展开一个浮层。强度、策略说明和麦克风不提交模型请求。 */
 void overviewControls()
@@ -2805,6 +2834,8 @@ void questionHistory()
     turn.question = UserQuestionBatch{earlier.scope, 2, "call2", {{"q2", "格式？", {}, {}, false}}};
     state.turns = {turn};
     session.publish();
+    auto* card = child<QFrame>(*scene.view, "LoomAiUserQuestion");
+    CHECK(QTest::qWaitFor([&] { return card->isVisible() && !card->layout()->geometry().isEmpty(); }));
     auto details = std::make_shared<DetailStub>();
     details->state.historyId = "H";
     details->state.sessionId = "A";
@@ -4537,7 +4568,7 @@ int main(int argc, char** argv)
             ran = true;
             for (auto test : cases) test();
         };
-        run("overview", {overviewControls, quickModelSelection, overviewLayout});
+        run("overview", {firstPanelLayout, overviewControls, quickModelSelection, overviewLayout});
         run("start_conversation", {admission, activityScope, readingArea, navigation, settings, modelDiscovery});
         run("session_history", {catalog, summaries, persistence, detailViews, automaticTitles});
         run("materials", {browser, imageInput, documents});
