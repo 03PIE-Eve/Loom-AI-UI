@@ -1,6 +1,7 @@
 #include "transcript.hpp"
 #include <loom_ai/platform_tools.hpp>
 #include "presentation.hpp"
+#include "materials.hpp"
 #include "local_markdown_browser.hpp"
 #include "report.hpp"
 #include "plan_checklist.hpp"
@@ -82,6 +83,41 @@ public:
     }
 };
 
+/** @brief 消息自然收窄，宽气泡由布局留出对侧一成空间，缩窗后仍能重新折行。 */
+class Bubble final : public QFrame {
+public:
+    Bubble(QWidget* owner, QVBoxLayout* stack, GlassMap& glass, bool user) : QFrame(owner)
+    {
+        setObjectName(user ? "LoomAiPromptBubble" : "LoomAiReplyBubble");
+        setAccessibleName(user ? tr("你") : tr("助手"));
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        auto* line = new QHBoxLayout;
+        line->setSpacing(0);
+        if (user) line->addStretch(1);
+        line->addWidget(this, 9);
+        if (!user) line->addStretch(1);
+        stack->addLayout(line);
+        auto* body = new QVBoxLayout(this);
+        body->setContentsMargins(10, 7, 10, 7);
+        body->setSpacing(4);
+        text = new Text(this, user ? "LoomAiPrompt" : "LoomAiReply");
+        text->setAccessibleName(accessibleName());
+        body->addWidget(text);
+        glass.watch(this, GlassMap::Surface::Message);
+    }
+    /** @brief 限制自然宽度时只测量已排版文档，不重复解析 Markdown。 */
+    void fit()
+    {
+        auto* doc = text->document();
+        const auto previous = doc->textWidth();
+        doc->setTextWidth(560);
+        const auto natural = qCeil(doc->idealWidth()) + 25;
+        doc->setTextWidth(previous);
+        setMaximumWidth(qMax(38, natural));
+    }
+    Text* text;
+};
+
 QLabel* caption(QWidget* owner, const QString& text)
 {
     auto* title = new QLabel(text, owner);
@@ -98,12 +134,12 @@ public:
     {
         setObjectName("LoomAiMessage");
         auto* stack = new QVBoxLayout(this);
-        stack->setContentsMargins(14, 9, 14, 12);
-        stack->setSpacing(6);
-        prompt = new Text(this, "LoomAiPrompt");
+        stack->setContentsMargins(0, 0, 0, 0);
+        stack->setSpacing(7);
+        auto* question = new Bubble(this, stack, log->glass_, true);
+        prompt = question->text;
         prompt->setPlainText(turn.prompt);
-        stack->addWidget(caption(this, tr("你")));
-        stack->addWidget(prompt);
+        question->fit();
         material = caption(this, {});
         material->setWordWrap(true);
         stack->addWidget(material);
@@ -123,7 +159,7 @@ public:
         header->addWidget(report);
         header->addWidget(branch);
         header->addWidget(copy);
-        stack->addLayout(header);
+
         activity = new QPushButton(this);
         activity->setObjectName("LoomAiRunActivity");
         activity->setProperty("inlineAction", true);
@@ -131,15 +167,24 @@ public:
         activity->setCursor(Qt::PointingHandCursor);
         activity->setMaximumHeight(26);
         stack->addWidget(activity, 0, Qt::AlignLeft);
+        log->glass_.watch(activity, GlassMap::Surface::Message);
         events = caption(this, {});
         events->setObjectName("LoomAiEvents");
         events->setWordWrap(true);
         events->setTextInteractionFlags(Qt::TextSelectableByMouse);
         stack->addWidget(events);
-        connect(activity, &QPushButton::toggled, events, &QLabel::setVisible);
+        log->glass_.watch(events, GlassMap::Surface::Message);
+        connect(activity, &QPushButton::toggled, this, [this](bool open) {
+            events->setVisible(open);
+            activity->setText((open ? QStringLiteral("⌄  ") : QStringLiteral("›  ")) + activityLabel);
+            if (open) revealPanel(events);
+        });
         approval = new QFrame(this);
         approval->setObjectName("LoomAiToolApproval");
+        log->glass_.watch(approval);
         auto* request = new QVBoxLayout(approval);
+        request->setContentsMargins(11, 9, 11, 9);
+        request->setSpacing(7);
         details = new QLabel(approval);
         details->setObjectName("LoomAiToolSummary");
         details->setWordWrap(true);
@@ -153,6 +198,7 @@ public:
         request->addWidget(retain);
         connect(retain, &QCheckBox::toggled, this, [this] { pressedDecision = nullptr; });
         auto* actions = new QHBoxLayout;
+        actions->addStretch();
         auto button = [&](const char* id, const QString& name, bool allow) {
             auto* b = new QPushButton(name, approval);
             b->setObjectName(id);
@@ -170,10 +216,12 @@ public:
         button("LoomAiAllowTool", tr("允许一次"), true);
         request->addLayout(actions);
         stack->addWidget(approval);
-        reply = new Text(this, "LoomAiReply");
-        stack->addWidget(reply);
+        response = new Bubble(this, stack, log->glass_, false);
+        reply = response->text;
+
         plan = new QVBoxLayout;
         stack->addLayout(plan);
+        stack->addLayout(header);
         cited = new QVBoxLayout;
         stack->addLayout(cited);
         planAction = [log, runId = run](const QString& step, bool value) { log->step_(runId, step, value); };
@@ -274,7 +322,8 @@ public:
             if (checklist) plan->addWidget(checklist);
         }
         if (checklist) checklist->setEnabled(!turn.running && !turn.cancelled && turn.error.isEmpty());
-        activity->setText(tr("执行过程（%1）").arg(timeline.size()));
+        activityLabel = tr("执行过程（%1）").arg(timeline.size());
+        activity->setText((activity->isChecked() ? QStringLiteral("⌄  ") : QStringLiteral("›  ")) + activityLabel);
         activity->setVisible(!timeline.isEmpty());
         events->setVisible(!timeline.isEmpty() && activity->isChecked());
         events->setText(timeline.join('\n'));
@@ -313,8 +362,10 @@ public:
             complete = final;
             raw = turn.answer;
             reply->answer(raw, final);
+            response->fit();
         }
-        reply->setVisible(!raw.isEmpty() && !checklist);
+        response->setVisible(!raw.isEmpty() && !checklist);
+        author->setVisible(!raw.isEmpty());
         branch->setVisible(final && !raw.isEmpty());
         report->setVisible(final && !raw.isEmpty());
         copy->setVisible(!raw.isEmpty());
@@ -402,9 +453,11 @@ public:
     QPushButton* original;
     bool complete = false;
     Text *prompt, *reply;
+    Bubble* response;
     QLabel *status, *material, *metadata, *events, *details, *author;
     QPushButton *branch, *copy, *report, *activity, *search, *resource, *retry;
     QFrame* approval;
+    QString activityLabel;
     QStringList references;
     QPointer<Report> preview;
     QVBoxLayout* plan;
@@ -413,10 +466,10 @@ public:
     PlanChecklist* checklist = nullptr;
 };
 
-Transcript::Transcript(QWidget* owner, std::function<void(QString, QString)> branch, ToolDecision decide,
+Transcript::Transcript(QWidget* owner, GlassMap& glass, std::function<void(QString, QString)> branch, ToolDecision decide,
                        std::function<void(QString)> showResults, Decision step,
                        std::function<void(QString, QString)> openResource)
-    : QScrollArea(owner), branch_(std::move(branch)), decision_(std::move(decide)),
+    : QScrollArea(owner), glass_(glass), branch_(std::move(branch)), decision_(std::move(decide)),
       showResults_(std::move(showResults)), step_(std::move(step)), resource_(std::move(openResource))
 {
     setObjectName("LoomAiTranscript");
@@ -427,8 +480,8 @@ Transcript::Transcript(QWidget* owner, std::function<void(QString, QString)> bra
     auto* log = new QWidget;
     log->setObjectName("LoomAiLog");
     layout_ = new QVBoxLayout(log);
-    layout_->setContentsMargins(0, 4, 6, 4);
-    layout_->setSpacing(12);
+    layout_->setContentsMargins(5, 4, 5, 4);
+    layout_->setSpacing(7);
     layout_->addStretch();
     setWidget(log);
     viewport()->setAutoFillBackground(false);
@@ -529,7 +582,7 @@ void Transcript::display(const QString& id, const QVector<loom_ai::ports::Sessio
     for (int i = keep; i < turns.size(); ++i) {
         auto* row = new Turn(this, turns[i]);
         rows_.append(row);
-        layout_->insertWidget(i, row);
+        layout_->insertWidget(i + 1, row);
     }
     if (archived) {
         for (auto* row : rows_) {

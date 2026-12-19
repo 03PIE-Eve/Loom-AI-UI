@@ -21,11 +21,13 @@ inline bool hasLiveApproval(const loom_ai::ports::SessionTurn& turn)
            !turn.pendingActionId.isEmpty() && !turn.pendingActionSummary.trimmed().isEmpty();
 }
 
+class GlassMap;
+
 class Transcript final : public QScrollArea {
 public:
     using Decision = std::function<void(QString, QString, bool)>;
     using ToolDecision = std::function<void(QString, QString, bool, bool)>;
-    Transcript(QWidget* owner, std::function<void(QString, QString)> branch, ToolDecision decide,
+    Transcript(QWidget* owner, GlassMap& glass, std::function<void(QString, QString)> branch, ToolDecision decide,
                std::function<void(QString)> showResults, Decision step, std::function<void(QString, QString)> openResource);
     void display(const QString& id, const QVector<loom_ai::ports::SessionTurn>& turns, bool archived);
     void findNext(const QString& query);
@@ -44,6 +46,7 @@ public:
     QVBoxLayout* planArea(const QString& run) const;
 private:
     class Turn;
+    GlassMap& glass_;
     void restore(int position);
     QString session_;
     QHash<QString, int> positions_;

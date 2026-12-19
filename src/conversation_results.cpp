@@ -1,6 +1,8 @@
 #include "workbench.hpp"
 #include <loom_ai/platform_tools.hpp>
 #include "files.hpp"
+#include "presentation.hpp"
+#include "materials.hpp"
 #include "local_markdown_browser.hpp"
 #include "report.hpp"
 #include "transcript.hpp"
@@ -91,9 +93,23 @@ public:
         setAttribute(Qt::WA_DeleteOnClose);
         setObjectName("LoomAiDeliverablesDialog");
         setWindowTitle(tr("会话交付物"));
-        setProperty("confirmation", true);
-        resize(qBound(310, owner->width() - 20, 530), 410);
+        setWindowFlags(Qt::Widget);
+        setAttribute(Qt::WA_StyledBackground);
+        setProperty("workspaceSidePanel", true);
         auto* stack = new QVBoxLayout(this);
+        stack->setContentsMargins(13, 13, 13, 13);
+        stack->setSpacing(9);
+        auto* heading = new QHBoxLayout;
+        auto* title = new QLabel(tr("交付物"), this);
+        title->setObjectName("LoomAiDeliverablesTitle");
+        heading->addWidget(title, 1);
+        auto* close = iconButton(this, "LoomAiDeliverablesClose", tr("关闭交付物"), Glyph::Close);
+        heading->addWidget(close);
+        stack->addLayout(heading);
+        connect(close, &QPushButton::clicked, this, &QDialog::reject);
+        auto* escape = new QShortcut(QKeySequence(Qt::Key_Escape), this);
+        escape->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(escape, &QShortcut::activated, this, &QDialog::reject);
         query_ = new QLineEdit(this);
         query_->setObjectName("LoomAiDeliverableQuery");
         query_->setPlaceholderText(tr("搜索交付物类型、提问或报告内容"));
@@ -107,8 +123,10 @@ public:
         list_->setTextElideMode(Qt::ElideRight);
         stack->addWidget(list_, 1);
         empty_ = new QLabel(tr("没有匹配的交付物"), this);
-        stack->addWidget(empty_);
-        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
+        empty_->setWordWrap(true);
+        empty_->setAlignment(Qt::AlignTop);
+        stack->addWidget(empty_, 1);
+        auto* buttons = new QDialogButtonBox(this);
         preview_ = buttons->addButton(tr("预览或导出…"), QDialogButtonBox::ActionRole);
         preview_->setObjectName("LoomAiPreviewDeliverable");
         reveal_ = buttons->addButton(tr("定位原轮次"), QDialogButtonBox::ActionRole);
@@ -130,6 +148,7 @@ public:
         });
         connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
         connect(this, &QDialog::finished, this, [this] { dismiss(); });
+        populate();
     }
 
     void refresh(QVector<Delivery> rows)
@@ -167,6 +186,8 @@ private:
         }
         if (!list_->currentItem() && list_->count()) list_->setCurrentRow(0);
         if (previous != selected()) dismiss();
+        list_->setVisible(list_->count() > 0);
+        empty_->setText(rows_.isEmpty() ? tr("这段会话还没有交付物。") : tr("没有匹配的交付物。"));
         empty_->setVisible(!list_->count());
         preview_->setEnabled(list_->currentItem() != nullptr);
         reveal_->setEnabled(list_->currentItem() != nullptr);
@@ -346,7 +367,9 @@ void Workbench::buildResults()
         action->hide();
         return action;
     };
-    deliverables_ = button("LoomAiDeliverables", tr("交付物"));
+    deliverables_ = iconButton(this, "LoomAiDeliverables", tr("交付物"), Glyph::Report);
+    deliverables_->setFixedSize(32, 32);
+    deliverables_->setCheckable(true);
     childSessions_ = button("LoomAiChildSessions", tr("子会话"));
     results_ = button("LoomAiConversationResults", tr("结果"));
     connect(deliverables_, &QPushButton::clicked, this, &Workbench::openDeliverables);
@@ -363,19 +386,18 @@ void Workbench::buildResults()
 int Workbench::layoutResults(int left, int right)
 {
     if (!results_) return right;
-    const bool show = !childPage_;
-    const int space = right - left;
-    const int need = (offersDeliverables_ ? deliverables_->width() + 4 : 0) +
-                     (offersChildren_ ? childSessions_->width() + 4 : 0);
-    const auto place = [&](QPushButton* button, bool enabled) {
-        button->setVisible(enabled && show);
-        if (button->isHidden()) return;
-        right -= button->width() + 4;
-        button->move(right, 11);
-    };
-    place(results_, space < need && space >= results_->width() + 4);
-    place(childSessions_, space >= need && offersChildren_);
-    place(deliverables_, space >= need && offersDeliverables_);
+    deliverables_->move(width() - (width() <= 580 ? 7 : 11) - 32, 7);
+    deliverables_->setVisible(!childPage_);
+    results_->hide();
+    childSessions_->hide();
+    if (!childPage_ && offersChildren_) {
+        auto* button = width() < 400 || right - left < childSessions_->width() + 4 ? results_ : childSessions_;
+        if (right - left >= button->width() + 4) {
+            right -= button->width() + 4;
+            button->move(right, 9);
+            button->show();
+        }
+    }
     return right;
 }
 
@@ -411,14 +433,17 @@ void Workbench::updateResults()
 {
     const auto children = currentChildren();
     offersChildren_ = !children.isEmpty();
-    offersDeliverables_ = !selected_.isEmpty() && std::any_of(turns_.cbegin(), turns_.cend(),
-        [](const auto& turn) { return !resultType(turn).isEmpty(); });
+    const int count = selected_.isEmpty() ? 0 : int(std::count_if(turns_.cbegin(), turns_.cend(),
+        [](const auto& turn) { return !resultType(turn).isEmpty(); }));
+    offersDeliverables_ = count > 0;
+    deliverables_->setProperty("count", count);
+    deliverables_->setAccessibleName(count ? tr("交付物（%1 项）").arg(count) : tr("交付物"));
+    deliverables_->setToolTip(deliverables_->accessibleName());
+    deliverables_->update();
     if (childPage_)
         static_cast<ChildPage*>(childPage_.data())->refresh(children, parentTitle(detailState_));
-    if (deliverablesDialog_) {
-        if (!offersDeliverables_) deliverablesDialog_->reject();
-        else static_cast<Deliveries*>(deliverablesDialog_.data())->refresh(deliveries(turns_));
-    }
+    if (deliverablesDialog_)
+        static_cast<Deliveries*>(deliverablesDialog_.data())->refresh(deliveries(turns_));
     updateGoalButton();
 }
 
@@ -431,15 +456,27 @@ void Workbench::closeResults()
 
 void Workbench::openDeliverables()
 {
-    if (!offersDeliverables_ || deliverablesDialog_ || childPage_ || !isVisible()) return;
+    if (deliverablesDialog_) { deliverablesDialog_->reject(); return; }
+    if (childPage_ || !isVisible()) return;
     files_->hidePanel();
+    if (width() < 920) setSidebar(false, false);
+    deliverables_->setChecked(true);
     auto* dialog = new Deliveries(this, transcript_, selected_);
     deliverablesDialog_ = dialog;
     dialog->refresh(deliveries(turns_));
     connect(dialog, &QDialog::finished, this, [this, dialog] {
-        if (deliverablesDialog_ == dialog) deliverablesDialog_.clear();
+        if (deliverablesDialog_ != dialog) return;
+        deliverablesDialog_.clear();
+        deliverables_->setChecked(false);
+        layoutContent();
+        deliverables_->setFocus(Qt::ShortcutFocusReason);
     });
-    dialog->open();
+    glass_->watch(dialog, GlassMap::Surface::Floating);
+    layoutContent();
+    dialog->show();
+    dialog->raise();
+    dialog->findChild<QLineEdit*>("LoomAiDeliverableQuery")->setFocus(Qt::ShortcutFocusReason);
+    revealPanel(dialog);
 }
 
 void Workbench::revealParent(const QString& run)

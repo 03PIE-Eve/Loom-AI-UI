@@ -1,5 +1,6 @@
 #include "sidebar.hpp"
 #include "transcript.hpp"
+#include "materials.hpp"
 
 #include <plugin_runtime/qt/scheduler.hpp>
 #include <QApplication>
@@ -101,7 +102,8 @@ void historySearch()
         QWidget owner;
         auto* layout = new QHBoxLayout(&owner);
         Sidebar sidebar(&owner, [](SessionCommand) {}, [](QMenu*) {}, profile.path());
-        Transcript log(&owner, {}, {}, {}, {}, {});
+        GlassMap glass(&owner);
+        Transcript log(&owner, glass, {}, {}, {}, {}, {});
         layout->addWidget(&sidebar);
         layout->addWidget(&log, 1);
         owner.resize(830, 510);

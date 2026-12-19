@@ -27,6 +27,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QSlider>
 #include <QTest>
 #include <QTemporaryDir>
 #include <QTextBrowser>
@@ -61,10 +62,12 @@ struct ModelsStub final : ModelSettingsPort {
         ++route.revision;
         return pr::completedTask();
     }
+    int discoveries = 0;
     pr::Promise<QStringList> response;
     pr::CancellationToken request;
     pr::Task<QStringList> discover(QString, pr::CancellationToken cancel) override
     {
+        ++discoveries;
         request = cancel;
         return response.task();
     }
@@ -250,6 +253,140 @@ struct Scene {
     }
 };
 
+/** @brief 同一时刻只展开一个浮层。强度、策略说明和麦克风不提交模型请求。 */
+void overviewControls()
+{
+    Scene scene;
+    const auto route = scene.models->route;
+    auto* model = scene.button("LoomAiModel");
+    auto* strength = child<QSlider>(*scene.view, "LoomAiStrength");
+    auto* policy = scene.button("LoomAiPolicy");
+    auto* mic = scene.button("LoomAiMic");
+    const auto color = [&scene] { return scene.view->property("PluginRuntimeStartPageStrength").toString(); };
+    scene.editor()->setPlainText("保留这份草稿");
+    QTest::mouseClick(model, Qt::LeftButton);
+    wait();
+    CHECK(model->isChecked() && strength->isVisible() && color() == "normal");
+    CHECK(!scene.view->findChild<QDialog*>("LoomAiModelSettings"));
+    QTest::mouseClick(strength, Qt::LeftButton, {}, QPoint(strength->width() - 4, 12));
+    CHECK(color() == "strong");
+    QTest::keyClick(strength, Qt::Key_Home);
+    CHECK(color() == "light");
+    scene.button("LoomAiStrengthReset")->click();
+    CHECK(color() == "normal");
+    QTest::mouseClick(policy, Qt::LeftButton);
+    CHECK(policy->isChecked() && !model->isChecked() && !strength->isVisible());
+    CHECK(scene.button("LoomAiAsk")->isChecked());
+    CHECK(!scene.button("LoomAiFullAccess")->isEnabled() && !scene.button("LoomAiAssisted")->isEnabled());
+    scene.button("LoomAiPolicyInfo")->click();
+    QTest::mouseClick(mic, Qt::LeftButton);
+    CHECK(mic->isChecked() && !policy->isChecked());
+    auto* voice = child<QFrame>(*scene.view, "LoomAiVoicePanel");
+    CHECK(voice->isVisible());
+    QTest::keyClick(voice, Qt::Key_Escape);
+    CHECK(!voice->isVisible() && !mic->isChecked());
+    model->click();
+    QTest::mouseClick(scene.editor()->viewport(), Qt::LeftButton);
+    CHECK(!strength->isVisible());
+    CHECK(scene.sessions->submissions.isEmpty() && !scene.sessions->decisions);
+    CHECK(scene.models->route.revision == route.revision && scene.models->discoveries == 0);
+    CHECK(scene.editor()->toPlainText() == "保留这份草稿");
+}
+
+/** @brief 关闭面板取消发现，迟到的列表不能替换当前端点或覆盖更新的模型版本。 */
+void quickModelSelection()
+{
+    Scene scene;
+    auto* model = scene.button("LoomAiModel");
+    auto* toggle = scene.button("LoomAiModelsToggle");
+    auto* choices = child<QListWidget>(*scene.view, "LoomAiQuickModels");
+    auto& settings = *scene.models;
+    settings.route.imageInputEnabled = true;
+    model->click();
+    toggle->click();
+    CHECK(QTest::qWaitFor([&] { return settings.discoveries == 1; }));
+    auto abandoned = settings.request;
+    model->click();
+    CHECK(abandoned.isCancellationRequested());
+    settings.response.resolve(QStringList{"old"});
+    wait();
+    CHECK(choices->count() == 0);
+    const auto showList = [&] {
+        const int previous = settings.discoveries;
+        settings.response = pr::Promise<QStringList>();
+        model->click();
+        toggle->click();
+        CHECK(QTest::qWaitFor([&] { return settings.discoveries == previous + 1; }));
+        settings.response.resolve(QStringList{"qwen35-4b", "local"});
+        CHECK(QTest::qWaitFor([&] { return choices->isVisible() && choices->count() == 2; }));
+    };
+    showList();
+    choices->setCurrentRow(1);
+    QTest::keyClick(choices, Qt::Key_Return);
+    CHECK(QTest::qWaitFor([&] { return !model->isChecked() && model->text().contains("local"); }));
+    CHECK(settings.route.model == "local" && !settings.route.imageInputEnabled);
+    CHECK(settings.route.hasCredential && settings.route.revision == 2);
+    showList();
+    ++settings.route.revision;
+    choices->setCurrentRow(0);
+    QTest::keyClick(choices, Qt::Key_Return);
+    wait();
+    CHECK(settings.route.model == "local" && settings.route.revision == 3);
+    scene.view->hide();
+    CHECK(!model->isChecked());
+}
+
+/** @brief 检查侧栏避让、页脚、气泡对齐和遮罩裁剪，尺寸使用相对约束。 */
+void overviewLayout()
+{
+    Scene scene;
+    auto* root = scene.view.get();
+    auto* composer = child<QFrame>(*root, "LoomAiComposerCard");
+    auto* usage = child<QWidget>(*root, "LoomAiUsage");
+    auto box = [root](QWidget* w) { return QRect(w->mapTo(root, QPoint()), w->size()); };
+    CHECK(root->property("PluginRuntimeStartPageFooter").toInt() == 24);
+    CHECK(root->property("PluginRuntimeStartPageOverview").toBool());
+    CHECK(box(composer).bottom() < usage->y() && usage->geometry().right() < root->width() / 2);
+    const auto panels = [root] { return root->property("PluginRuntimeStartPageGlass").value<QRegion>(); };
+    const auto bubbles = [root] { return root->property("PluginRuntimeStartPageBubbles").value<QRegion>(); };
+    CHECK(panels().contains(box(composer).center()) && bubbles().isEmpty());
+    auto& history = *scene.sessions;
+    history.state.selectedId = "S";
+    history.state.turns = {{"A", "短问题", "回答ABCD"}};
+    history.state.turns[0].inputTokens = 25;
+    history.publish();
+    wait();
+    auto* prompt = child<QFrame>(*root, "LoomAiPromptBubble");
+    auto* reply = child<QFrame>(*root, "LoomAiReplyBubble");
+    CHECK(box(prompt).left() > box(reply).right());
+    CHECK(box(prompt).bottom() < box(reply).top() && box(reply).bottom() < box(composer).top());
+    CHECK(bubbles().contains(box(prompt).center()) && bubbles().contains(box(reply).center()));
+    CHECK(usage->accessibleName().contains("25") && usage->accessibleName().contains("≈ 3"));
+    scene.button("LoomAiSessionsToggle")->click();
+    for (int span : {1120, 660, 440, 330}) {
+        root->resize(span, 530);
+        wait();
+        const auto area = root->property("PluginRuntimeStartPageReadingArea").toRect();
+        CHECK(area.left() > 0 && area.contains(box(composer)));
+        CHECK(panels().contains(box(composer).center()) && panels().contains(QPoint(22, 110)));
+        for (const auto id : {"LoomAiMore", "LoomAiPolicy", "LoomAiModel", "LoomAiMic", "LoomAiSend"}) {
+            auto* button = scene.button(id);
+            CHECK(button->isVisible() && box(composer).contains(box(button)));
+        }
+        CHECK(!box(scene.button("LoomAiPolicy")).intersects(box(scene.button("LoomAiModel"))));
+    }
+    history.state.turns.clear();
+    history.publish();
+    wait();
+    CHECK(bubbles().isEmpty());
+    root->hide();
+    wait();
+    CHECK(panels().isEmpty());
+    root->show();
+    wait();
+    CHECK(panels().contains(box(composer).center()));
+}
+
 void admission()
 {
     Scene scene;
@@ -424,6 +561,8 @@ void settings()
 {
     Scene scene;
     scene.button("LoomAiModel")->click();
+    CHECK(scene.button("LoomAiModelManage")->isVisible());
+    scene.button("LoomAiModelManage")->click();
     wait();
     auto* dialog = child<QDialog>(*scene.view, "LoomAiModelSettings");
     CHECK(scene.activity() == "idle");
@@ -498,6 +637,8 @@ void modelDiscovery()
     CHECK(provider.publish().hasValue());
     CHECK(QTest::qWaitFor([&] { return provider.snapshot().value().committedLeases == 1; }));
     scene.button("LoomAiModel")->click();
+    CHECK(scene.button("LoomAiModelManage")->isVisible());
+    scene.button("LoomAiModelManage")->click();
     wait();
     auto* dialog = child<QDialog>(*scene.view, "LoomAiModelSettings");
     auto* credential = child<QLineEdit>(*dialog, "LoomAiCredential");
@@ -721,10 +862,10 @@ void browser()
     pr::CancellationSource lifetime;
     binding.bind(scene.view->files());
     auto* toggle = scene.button("LoomAiFiles");
-    CHECK(!toggle->isVisible());
+    CHECK(toggle->isVisible() && !toggle->isEnabled());
     const auto ref = scene.services.find<WorkspaceBrowserPort>({workspaceBrowserKey}).value();
     binding.attach(ref, lifetime.token());
-    CHECK(toggle->isVisible() && !browser->content->isVisible());
+    CHECK(toggle->isVisible() && toggle->isEnabled() && !browser->content->isVisible());
     port.state.selectedWorkspaceId = "project";
     port.state.workspaces = {{"project", "项目"}};
     port.publish();
@@ -781,7 +922,7 @@ void browser()
     CHECK(remove->isVisible());
     lifetime.requestCancel();
     binding.detach();
-    CHECK(browser->content.isNull() && !toggle->isVisible() && !remove->isVisible());
+    CHECK(browser->content.isNull() && !toggle->isEnabled() && !remove->isVisible());
     pr::CancellationSource next;
     binding.attach(ref, next.token());
     toggle->click();
@@ -882,6 +1023,7 @@ void enhanced()
     CHECK(mode->isHidden());
     port.state.agentAvailable = true;
     port.publish();
+    scene.button("LoomAiPolicy")->click();
     CHECK(mode->isVisible());
     mode->click();
     CHECK(mode->isChecked());
@@ -1717,11 +1859,10 @@ void workspaceReview()
     state.turns = {{"r", "普通 Agent", {}, {}, true}};
     port.publish();
     service.accepted.resolve();
-    wait();
-    CHECK(!check->isEnabled() && !check->isChecked());
+    // 运行快照先禁用控件，受理回执再撤销本轮授权，等两个异步条件都成立。
+    CHECK(QTest::qWaitFor([&] { return !check->isEnabled() && !check->isChecked(); }));
     scene.button("LoomAiStop")->click();
-    wait();
-    CHECK(port.cancelRun == "r");
+    CHECK(QTest::qWaitFor([&] { return port.cancelRun == "r"; }));
     state.turns.clear();
     port.publish();
     check->click();
@@ -2547,7 +2688,13 @@ void deliverableCatalog()
     state.turns[5].running = true;
     session.publish();
     wait();
-    CHECK(scene.button("LoomAiDeliverables")->isHidden());
+    CHECK(scene.button("LoomAiDeliverables")->isVisible());
+    CHECK(scene.button("LoomAiDeliverables")->property("count").toInt() == 0);
+    scene.button("LoomAiDeliverables")->click();
+    wait();
+    CHECK(!scene.button("LoomAiPreviewDeliverable")->isEnabled());
+    scene.button("LoomAiDeliverablesClose")->click();
+    wait();
     auto materials = std::make_shared<MaterialStub>();
     materials->entries = {{"history", "A", "m", "source", "sample.md", QByteArray(64, 'a'), true}};
     auto provider = scene.services.stage<MaterialPreviewSessionPort>({materialPreviewSessionKey}, materials).value();
@@ -3223,6 +3370,8 @@ void automaticCompaction()
     // The new revision must be observed immediately, even before reopening the menu.
     enable();
     scene.button("LoomAiModel")->click();
+    CHECK(scene.button("LoomAiModelManage")->isVisible());
+    scene.button("LoomAiModelManage")->click();
     wait();
     auto* settings = child<QDialog>(*scene.view, "LoomAiModelSettings");
     child<QLineEdit>(*settings, "LoomAiModelId")->setText("new-model");
@@ -4325,6 +4474,8 @@ void preview()
         CHECK(b->mapTo(sidebar, b->rect().topRight()).x() < sidebar->width());
     CHECK(scene.view->grab().save("narrow.png"));
     scene.button("LoomAiModel")->click();
+    CHECK(scene.button("LoomAiModelManage")->isVisible());
+    scene.button("LoomAiModelManage")->click();
     wait();
     CHECK(child<QDialog>(*scene.view, "LoomAiModelSettings")->grab().save("models.png"));
     child<QDialog>(*scene.view, "LoomAiModelSettings")->reject();
@@ -4361,6 +4512,7 @@ int main(int argc, char** argv)
             ran = true;
             for (auto test : cases) test();
         };
+        run("overview", {overviewControls, quickModelSelection, overviewLayout});
         run("start_conversation", {admission, activityScope, readingArea, navigation, settings, modelDiscovery});
         run("session_history", {catalog, summaries, persistence, detailViews, automaticTitles});
         run("materials", {browser, imageInput, documents});

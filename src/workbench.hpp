@@ -60,6 +60,9 @@ using WorkspaceReviews = std::optional<pr::ServiceRef<ports::WorkspaceReviewSess
 using Scheduler = std::shared_ptr<pr::IScheduler>;
 
 class Sidebar;
+class GlassMap;
+class UsageMeter;
+class ComposerControls;
 class ModelSettings;
 class Transcript;
 class SummaryDialog;
@@ -94,6 +97,7 @@ public:
 
 protected:
     bool eventFilter(QObject*, QEvent*) override;
+    void paintEvent(QPaintEvent*) override;
     void resizeEvent(QResizeEvent*) override;
     void showEvent(QShowEvent*) override;
     void hideEvent(QHideEvent*) override;
@@ -101,8 +105,10 @@ protected:
 
 private:
     friend class Files;
+    friend class ComposerControls;
     friend class ReminderController;
     void buildComposer();
+    void showActions(QPushButton* add);
     static bool textSkill(const QString& preset);
     bool updateSkillScope(const QString& presetLabel);
     void installCompletions(QVBoxLayout* stack);
@@ -338,7 +344,10 @@ private:
     std::optional<QString> submitting_;
     bool archived_ = false, stopping_ = false;
     bool agentAvailable_ = false, agent_ = false, searchAvailable_ = false;
-    bool entered_ = false, open_ = false;
+    bool open_ = false;
+    GlassMap* glass_ = nullptr;
+    ComposerControls* controls_ = nullptr;
+    UsageMeter* usage_ = nullptr;
     qreal progress_ = 0;
     std::optional<bool> dark_;
     Sidebar* sidebar_ = nullptr;

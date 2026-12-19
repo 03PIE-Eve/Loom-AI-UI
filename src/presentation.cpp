@@ -1,6 +1,7 @@
 #include "presentation.hpp"
 #include <QApplication>
 #include <QGraphicsBlurEffect>
+#include <QGraphicsOpacityEffect>
 #include <QDialog>
 #include <QLabel>
 #include <QPlainTextEdit>
@@ -82,6 +83,34 @@ protected:
             p.drawLine(-6, 0, 6, 0);
             break;
         }
+        case Glyph::Report: {
+            QPainterPath sheet(QPointF(-5, -7));
+            sheet.lineTo(1, -7);
+            sheet.lineTo(5, -3);
+            sheet.lineTo(5, 7);
+            sheet.lineTo(-5, 7);
+            sheet.closeSubpath();
+            p.drawPath(sheet);
+            p.drawLine(1, -7, 1, -3);
+            p.drawLine(1, -3, 5, -3);
+            p.drawLine(-2, 2, -1, 3);
+            p.drawLine(-1, 3, 2, 0);
+            break;
+        }
+        case Glyph::Mic:
+            p.drawRoundedRect(QRectF(-2.3, -7, 4.6, 9), 2.3, 2.3);
+            p.drawArc(QRectF(-5, -5, 10, 10), 180 * 16, 180 * 16);
+            p.drawLine(0, 5, 0, 7);
+            break;
+        case Glyph::Reset:
+            p.drawArc(QRectF(-6, -6, 12, 12), 210 * 16, 300 * 16);
+            p.drawLine(-6, -7, -6, -2);
+            p.drawLine(-6, -2, -2, -2);
+            break;
+        case Glyph::Close:
+            p.drawLine(-4, -4, 4, 4);
+            p.drawLine(-4, 4, 4, -4);
+            break;
         case Glyph::Export:
             p.drawLine(0, -7, 0, 2);
             p.drawLine(-4, -2, 0, 2);
@@ -98,6 +127,21 @@ protected:
             p.drawPath(path);
             break;
         }
+        }
+        const int count = property("count").toInt();
+        if (count > 0) {
+            p.resetTransform();
+            auto label = font();
+            label.setPixelSize(9);
+            p.setFont(label);
+            const auto text = count > 99 ? QStringLiteral("99+") : QString::number(count);
+            const auto span = qMax(13, p.fontMetrics().horizontalAdvance(text) + 4);
+            const QRectF box(width() - span - 1, 1, span, 13);
+            p.setBrush(darkSurface(this) ? QColor("#282829") : QColor("#f2f4f8"));
+            p.setPen(darkSurface(this) ? QColor("#3e3e41") : QColor("#cbd2de"));
+            p.drawRoundedRect(box, 6.5, 6.5);
+            p.setPen(color);
+            p.drawText(box, Qt::AlignCenter, text);
         }
     }
 };
@@ -136,6 +180,15 @@ QPushButton* iconButton(QWidget* parent, const char* id, const QString& label, G
     return button;
 }
 
+bool darkSurface(const QWidget* widget)
+{
+    for (auto* parent = widget; parent; parent = parent->parentWidget()) {
+        const auto theme = parent->property("loomAiDark");
+        if (theme.isValid()) return theme.toBool();
+    }
+    return widget->palette().color(QPalette::Window).lightness() < 128;
+}
+
 bool reduceMotion(const QWidget* widget)
 {
     if (widget->window()->property("PluginRuntimeReducedMotion").toBool()) return true;
@@ -145,7 +198,8 @@ bool reduceMotion(const QWidget* widget)
 
 void revealComposer(QWidget* widget)
 {
-    if (reduceMotion(widget)) return;
+    widget->setGraphicsEffect(nullptr);
+    if (reduceMotion(widget) || widget->window()->property("PluginRuntimeReducedTransparency").toBool()) return;
     auto* effect = new Entrance(widget);
     effect->setBlurHints(QGraphicsBlurEffect::PerformanceHint);
     widget->setGraphicsEffect(effect);
@@ -153,9 +207,26 @@ void revealComposer(QWidget* widget)
     anim->setStartValue(10.0);
     anim->setEndValue(0.0);
     anim->setDuration(1000);
-    anim->setEasingCurve(QEasingCurve::InOutCubic);
+    QEasingCurve ease(QEasingCurve::BezierSpline);
+    ease.addCubicBezierSegment({.32, .35}, {.38, 1.}, {1., 1.});
+    anim->setEasingCurve(ease);
     QObject::connect(anim, &QPropertyAnimation::finished, effect, [effect] { effect->deleteLater(); });
     anim->start();
+}
+
+void revealPanel(QWidget* panel)
+{
+    panel->setGraphicsEffect(nullptr);
+    if (reduceMotion(panel) || panel->window()->property("PluginRuntimeReducedTransparency").toBool()) return;
+    auto* effect = new QGraphicsOpacityEffect(panel);
+    panel->setGraphicsEffect(effect);
+    auto* fade = new QPropertyAnimation(effect, "opacity", effect);
+    fade->setStartValue(.35);
+    fade->setEndValue(1.);
+    fade->setDuration(150);
+    fade->setEasingCurve(QEasingCurve::OutCubic);
+    QObject::connect(fade, &QPropertyAnimation::finished, effect, &QObject::deleteLater);
+    fade->start();
 }
 
 QDialog* confirmation(QWidget* owner, const QString& title, const QString& body, const QString& action,
@@ -216,25 +287,53 @@ QDialog* confirmation(QWidget* owner, const QString& title, const QString& body,
 
 QString sheet(bool dark)
 {
-    // Scope the visual rules to this view. Native dialogs retain platform chrome.
-    return QStringLiteral(R"(
-        QFrame#LoomAiComposerCard, QFrame#LoomAiSidebar, QFrame#LoomAiMessage,
-        QFrame#LoomAiToolApproval, QFrame#LoomAiPlanReview, QFrame#LoomAiUserQuestion {
+    // 所有样式限定在会话控件，保留系统对话框的窗口边框。
+    const auto base = QStringLiteral(R"(
+        QFrame#LoomAiPlanReview, QFrame#LoomAiUserQuestion {
             background-color:%1; border:1px solid %2; border-radius:13px;
         }
-        QFrame#LoomAiMessage { border-radius:10px; }
+        QFrame#LoomAiMessage { border:none; background:transparent; }
+        QLabel#LoomAiEvents, QLabel#LoomAiTurnMetadata, QLabel#LoomAiTurnStatus, QLabel#LoomAiCaption {
+            color:%6; font-size:11px;
+        }
         QPushButton[inlineAction="true"] {
             background:transparent; color:%3; border:1px solid transparent; border-radius:7px; padding:0px;
         }
         QPushButton[inlineAction="true"]:hover, QPushButton[inlineAction="true"]:checked { background:%4; }
         QPushButton[inlineAction="true"]:pressed { background:%2; }
         QPushButton[inlineAction="true"]:focus { border:1px solid %5; }
-        QPushButton#LoomAiSend, QPushButton#LoomAiStop { background:%2; border-radius:15px; }
+        QPushButton#LoomAiSend, QPushButton#LoomAiStop { background:%2; border-radius:13px; }
         QPushButton#LoomAiSend:disabled { background:%4; }
-        QPushButton#LoomAiModel, QPushButton#LoomAiRemoveAttachment { padding:1px 7px; border-radius:13px; border-color:%2; }
+        QPushButton#LoomAiModel { padding:0; border-radius:13px; border-color:%2; font-size:12px; }
+        QPushButton#LoomAiRemoveAttachment { padding:1px 7px; border-radius:13px; border-color:%2; }
+        QPushButton#LoomAiPolicy { color:%6; border-radius:13px; font-size:12px; padding:0 8px; }
+        QPushButton#LoomAiPolicy:checked, QPushButton#LoomAiPolicy:hover { color:%3; border-color:%2; }
+        QPushButton#LoomAiMore, QPushButton#LoomAiMic { border-radius:13px; }
+        QPushButton#LoomAiMore:hover, QPushButton#LoomAiMic:hover { background:%2; }
+        QPushButton#LoomAiSessionsToggle, QPushButton#LoomAiFiles, QPushButton#LoomAiDeliverables,
+        QPushButton#LoomAiDirectory { color:%6; border-radius:8px; }
+        QPushButton#LoomAiSessionsToggle:checked, QPushButton#LoomAiFiles:checked,
+        QPushButton#LoomAiDeliverables:checked { color:%3; background:%4; }
+        QFrame[composerPopup="true"] QLabel { color:%3; font-size:12px; }
+        QFrame[composerPopup="true"] QPushButton { font-size:12px; }
+        QFrame[composerPopup="true"] QPushButton[policyChoice="true"] { text-align:left; padding-left:10px; }
+        QFrame[composerPopup="true"] QPushButton:disabled { color:%6; }
+        QLabel#LoomAiStrengthTitle { color:%3; font-size:15px; font-weight:600; }
+        QPushButton#LoomAiModelsToggle { color:%6; font-size:13px; }
+        QPushButton#LoomAiPolicyInfo { text-decoration:underline; color:%6; }
+        QListWidget#LoomAiQuickModels { background:transparent; border:0; color:%3; font-size:13px; }
+        QListWidget#LoomAiQuickModels::item { padding:5px 8px; border-radius:5px; }
+        QListWidget#LoomAiQuickModels::item:hover, QListWidget#LoomAiQuickModels::item:selected {
+            background:%4; color:%3;
+        }
+        QMenu { background:%8; color:%3; border:1px solid %2; border-radius:8px; padding:4px; font-size:12px; }
+        QMenu::item { padding:7px 21px 7px 16px; border-radius:5px; }
+        QMenu::item:selected { background:%4; }
+        QMenu::item:disabled { color:%6; }
+        QMenu::separator { background:%2; height:1px; margin:3px 8px; }
         QPushButton#LoomAiMode { padding:1px 4px; }
         QPushButton#LoomAiMode:checked { color:%5; }
-        QFrame#LoomAiToolApproval QLabel, QFrame#LoomAiUserQuestion QLabel, QFrame#LoomAiMessage QLabel,
+        QFrame#LoomAiToolApproval QLabel, QFrame#LoomAiUserQuestion QLabel,
         QFrame#LoomAiUserQuestion QCheckBox, QFrame#LoomAiUserQuestion QRadioButton { color:%3; }
         QFrame#LoomAiToolApproval QPushButton, QFrame#LoomAiPlanReview QPushButton, QFrame#LoomAiUserQuestion QPushButton {
             padding:4px 6px; border:1px solid %2; border-radius:6px; color:%3;
@@ -242,11 +341,14 @@ QString sheet(bool dark)
         QPushButton#LoomAiAllowTool:enabled, QPushButton#LoomAiSubmitQuestion:enabled,
         QPushButton#LoomAiApprovePlanReview:enabled { background:%5; color:white; }
         QFrame#LoomAiPlanReview QPushButton:disabled { color:%6; }
-        QPushButton#LoomAiModel:hover, QPushButton#LoomAiSend:hover, QPushButton#LoomAiStop:hover { border-color:%5; }
+        QPushButton#LoomAiModel:checked, QPushButton#LoomAiModel:hover, QPushButton#LoomAiSend:hover, QPushButton#LoomAiStop:hover { border-color:%5; }
         QPlainTextEdit#LoomAiComposer, QLineEdit#LoomAiSessionQuery, QListWidget#LoomAiSessions,
         QTextBrowser#LoomAiPrompt, QTextBrowser#LoomAiReply, QPlainTextEdit#LoomAiPlanReviewSteps {
             border:none; background:transparent; color:%3; selection-background-color:%5;
         }
+        QPlainTextEdit#LoomAiComposer { font-size:14px; }
+        QTextBrowser#LoomAiPrompt, QTextBrowser#LoomAiReply { font-size:13px; }
+        QLineEdit#LoomAiSessionQuery, QListWidget#LoomAiSessions { font-size:13px; }
         QLineEdit#LoomAiSessionQuery { padding:5px; border:1px solid %2; border-radius:6px; }
         QListWidget#LoomAiComposerMenu { border:1px solid %2; background:%8; color:%3; border-radius:6px; }
         QListWidget#LoomAiComposerMenu::item { padding:4px; }
@@ -255,6 +357,39 @@ QString sheet(bool dark)
         QListWidget#LoomAiSessions::item:selected { background:%2; color:%3; }
         QListWidget#LoomAiSessions::item:hover { background:%4; }
         QListWidget#LoomAiSessions::item:disabled { color:%6; }
+        QWidget[workspaceSidePanel="true"] { border:1px solid %2; border-radius:13px; background:%8; }
+        QWidget[workspaceSidePanel="true"] QLabel, QWidget[workspaceSidePanel="true"] QCheckBox {
+            color:%3; font-size:12px;
+        }
+        QWidget[workspaceSidePanel="true"] QLabel#LoomAiDeliverablesTitle { font-size:17px; font-weight:600; }
+        QWidget[workspaceSidePanel="true"] QPushButton {
+            border:1px solid %2; border-radius:7px; background:%4; color:%3; padding:5px 7px; font-size:12px;
+        }
+        QWidget[workspaceSidePanel="true"] QPushButton:hover { border-color:%5; }
+        QWidget[workspaceSidePanel="true"] QPushButton:disabled { color:%6; background:transparent; }
+        QWidget[workspaceSidePanel="true"] QPushButton#LoomAiDeliverablesClose { border:0; background:transparent; }
+        QWidget[workspaceSidePanel="true"] QLineEdit, QWidget[workspaceSidePanel="true"] QTreeWidget,
+        QWidget[workspaceSidePanel="true"] QTextBrowser, QWidget[workspaceSidePanel="true"] QPlainTextEdit,
+        QWidget[workspaceSidePanel="true"] QListWidget, QWidget[workspaceSidePanel="true"] QComboBox {
+            background:transparent; color:%3; font-size:12px; border:1px solid %2; border-radius:7px; padding:6px;
+        }
+        QWidget[workspaceSidePanel="true"] QComboBox { background:%4; padding:5px 9px; }
+        QWidget[workspaceSidePanel="true"] QComboBox:hover,
+        QWidget[workspaceSidePanel="true"] QComboBox:focus { border-color:%5; }
+        QWidget[workspaceSidePanel="true"] QComboBox QAbstractItemView {
+            background:%8; color:%3; border:1px solid %2; selection-color:%3; selection-background-color:%4;
+        }
+        QWidget[workspaceSidePanel="true"] QHeaderView,
+        QWidget[workspaceSidePanel="true"] QHeaderView::section {
+            color:%6; font-size:12px; background:transparent; border:none; padding:2px;
+        }
+        QWidget[workspaceSidePanel="true"] QTreeWidget::item { min-height:22px; border-radius:5px; }
+        QWidget[workspaceSidePanel="true"] QTreeWidget::item:hover { background:%4; }
+        QWidget[workspaceSidePanel="true"] QTreeWidget::item:selected { background:%2; color:%3; }
+        QWidget[workspaceSidePanel="true"] QSplitter::handle { background:transparent; }
+        QListWidget#LoomAiDeliverableList::item { padding:7px; border-radius:6px; }
+        QListWidget#LoomAiDeliverableList::item:selected { background:%2; color:%3; }
+        QListWidget#LoomAiDeliverableList::item:hover { background:%4; }
         QDialog#LoomAiHistorySearchDialog QLineEdit, QListWidget#LoomAiHistoryHits {
             padding:5px; background:%4; color:%3; border:1px solid %2; border-radius:6px;
         }
@@ -289,10 +424,38 @@ QString sheet(bool dark)
         QDialog#LoomAiSummary QPushButton:disabled, QDialog#LoomAiSummary QComboBox:disabled { color:%6; background:transparent; }
     )").arg(dark ? "rgba(28,30,33,222)" : "rgba(253,253,254,234)",
              dark ? "rgba(255,255,255,46)" : "rgba(20,35,47,44)",
-             dark ? "#eeeeef" : "#242930",
+             dark ? "#e9e9eb" : "#242930",
              dark ? "rgba(255,255,255,23)" : "rgba(20,35,47,17)",
              dark ? "#319bca" : "#1277b3",
-             dark ? "#b4b6ba" : "#596370",
+             dark ? "#acadb1" : "#596370",
              dark ? "#ffb3a3" : "#a52816", dark ? "#24262a" : "#fafbfc");
+    return base + QStringLiteral(R"(
+        QFrame#LoomAiComposerCard, QFrame#LoomAiSidebar {
+            background:%1; border:1px solid %2; border-radius:12px;
+        }
+        QFrame#LoomAiSidebar { border:0; border-top-left-radius:0; border-bottom-left-radius:0; }
+        QFrame#LoomAiPromptBubble, QFrame#LoomAiReplyBubble {
+            background:%3; border:1px solid %4; border-radius:8px;
+        }
+        QPushButton#LoomAiRunActivity, QLabel#LoomAiEvents {
+            padding:3px 6px; border-radius:6px; background:%3;
+        }
+        QPushButton#LoomAiRunActivity:hover, QPushButton#LoomAiRunActivity:checked {
+            border-color:%4; background:%7;
+        }
+        QFrame[composerPopup="true"] { background:%5; border:1px solid %6; border-radius:14px; }
+        QFrame#LoomAiVoicePanel { border-radius:9px; }
+        QPushButton#LoomAiPolicy { background:%7; }
+        QFrame#LoomAiToolApproval { background:%8; border:1px solid #cf9a57; border-radius:9px; }
+        QPushButton#LoomAiFullAccess:disabled { color:%9; }
+    )").arg(dark ? "rgba(14,14,14,59)" : "rgba(255,255,255,133)",
+             dark ? "rgba(255,255,255,46)" : "rgba(0,0,0,38)",
+             dark ? "rgba(18,18,18,110)" : "rgba(255,255,255,163)",
+             dark ? "rgba(255,255,255,38)" : "rgba(0,0,0,33)",
+             dark ? "rgba(33,37,43,245)" : "rgba(247,248,251,245)",
+             dark ? "#41464d" : "#cbd2de",
+             dark ? "rgba(40,40,41,184)" : "rgba(237,240,244,184)",
+             dark ? "rgba(46,40,32,218)" : "rgba(255,248,235,224)",
+             dark ? "#e8ba91" : "#96572c");
 }
 } // namespace loom::chat
