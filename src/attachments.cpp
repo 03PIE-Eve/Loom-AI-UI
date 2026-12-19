@@ -152,7 +152,6 @@ void Workbench::approveScope(ports::SubmitIntent intent)
         history ? tr("本轮历史范围") : search_ ? tr("确认检索范围") : tr("确认发送本轮资料");
     auto* confirm = confirmation(this, title, lines.join('\n'), history ? tr("包含历史发送") : tr("确认发送"),
                                  thumbnail, history, readDraft_ ? readDraft_->text : QString{});
-    approval_ = confirm;
     confirm->setObjectName(skill ? "LoomAiApproveSearchSkill" : history ? "LoomAiHistoryConsent" : "LoomAiApproveAttachment");
     if (skill) confirm->setToolTip(intent.presetId);
     connect(confirm, &QDialog::finished, this,
@@ -194,6 +193,6 @@ void Workbench::approveScope(ports::SubmitIntent intent)
         }
         submit(std::move(intent), generation);
     });
-    confirm->open();
+    openSubmissionApproval(confirm);
 }
 } // namespace loom::chat
