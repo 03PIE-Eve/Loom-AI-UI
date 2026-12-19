@@ -89,6 +89,8 @@ public:
         show();
     }
 
+    const Snapshot& snapshot() const { return state_; }
+
     bool matches(const Snapshot& next, bool stopping) const
     {
         return state_.digest == next.digest && state_.state == next.state && state_.choice == next.choice &&
@@ -143,6 +145,11 @@ Snapshot Workbench::currentPlanReview() const
     return state;
 }
 
+const Snapshot* Workbench::displayedPlanReview() const
+{
+    return reviewCard_ ? &reviewCard_->snapshot() : nullptr;
+}
+
 void Workbench::updatePlanReview()
 {
     const auto state = currentPlanReview();
@@ -154,16 +161,16 @@ void Workbench::updatePlanReview()
         reviewStopping_ = false;
     }
     auto* area = state.draft ? transcript_->planArea(state.draft->scope.runId) : nullptr;
-    if (reviewCard_) {
-        if (area && reviewCard_->matches(state, reviewStopping_)) return;
+    if (reviewCard_ && (!area || !reviewCard_->matches(state, reviewStopping_))) {
         reviewCard_->discard();
         reviewCard_.clear();
     }
-    if (area && state.draft) {
+    if (area && !reviewCard_) {
         reviewCard_ = new PlanReviewCard(area, state, reviewStopping_, [this](QByteArray digest, State expected, Choice choice) {
             reviewPlan(digest, expected, choice);
         });
     }
+    updateStartPageActivity();
 }
 
 void Workbench::reviewPlan(const QByteArray& digest, State expected, Choice choice)

@@ -144,6 +144,7 @@ private:
     void answerQuestion(const QString& run, const QByteArray& digest, std::optional<ports::UserQuestionSubmission> answer);
     void checkStep(QString run, QString step, bool checked);
     ports::PlanReviewSnapshot currentPlanReview() const;
+    const ports::PlanReviewSnapshot* displayedPlanReview() const;
     void updatePlanReview();
     void reviewPlan(const QByteArray& digest, ports::PlanReviewState state, ports::PlanReviewChoice choice);
     void clearAttachment();
@@ -190,6 +191,9 @@ private:
     bool searchCurrent() const;
     void setAgent(bool enabled);
     void navigate();
+    void openSubmissionApproval(QDialog* dialog);
+    QString startPageActivity() const;
+    void updateStartPageActivity();
     void updateActions();
     void addDetailActions(QMenu*);
     void updateResources();
@@ -329,7 +333,9 @@ private:
     MaterialPreviews materialPreviews_;
     std::optional<ports::MaterialReference> materialSource_;
     QPointer<QDialog> materialDialog_;
-    bool archived_ = false, submitting_ = false, stopping_ = false;
+    // 提交回执可能晚于切换会话。用原草稿键标识提交归属。
+    std::optional<QString> submitting_;
+    bool archived_ = false, stopping_ = false;
     bool agentAvailable_ = false, agent_ = false, searchAvailable_ = false;
     bool entered_ = false, open_ = false;
     qreal progress_ = 0;

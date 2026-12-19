@@ -22,7 +22,7 @@ void Workbench::resetRetry()
     retryApproval_.reset();
     if (retryPending_) {
         retryPending_ = false;
-        submitting_ = false;
+        submitting_.reset();
     }
 }
 
@@ -116,7 +116,6 @@ void Workbench::retryTurn(const QString& run)
         dialog->resize(dialog->width(), dialog->sizeHint().height());
     }
     retryApproval_ = preview;
-    approval_ = dialog;
     showError({});
     connect(dialog, &QDialog::finished, this, [this, dialog, route = route_](int decision) {
         if (approval_ != dialog || !retryApproval_) return;
@@ -132,7 +131,8 @@ void Workbench::retryTurn(const QString& run)
         }
         // Retry has its own receipt and never passes through the draft submission path.
         const auto generation = ++retryGeneration_;
-        submitting_ = retryPending_ = true;
+        submitting_ = draftKey();
+        retryPending_ = true;
         updateActions();
         updateRetries();
         if (!retries_ || generation != retryGeneration_) return;
@@ -141,12 +141,13 @@ void Workbench::retryTurn(const QString& run)
             return service.retry(token, id, route);
         }).thenOn(scheduler_, [view = QPointer<Workbench>(this), generation](const pr::Result<void>& result) {
             if (!view || view->retryGeneration_ != generation) return;
-            view->submitting_ = view->retryPending_ = false;
+            view->submitting_.reset();
+            view->retryPending_ = false;
             if (!result.hasValue()) view->showError(QString::fromStdString(result.error().message));
             view->updateActions();
             view->updateRetries();
         });
     });
-    dialog->open();
+    openSubmissionApproval(dialog);
 }
 } // namespace loom::chat

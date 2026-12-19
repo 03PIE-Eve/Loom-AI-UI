@@ -20,6 +20,7 @@
 #include <QUuid>
 #include <QVariantAnimation>
 #include <QVBoxLayout>
+#include <algorithm>
 
 namespace loom::chat {
 namespace {
@@ -636,6 +637,42 @@ void Workbench::showError(const QString& reason)
     error_->setVisible(!reason.isEmpty());
 }
 
+void Workbench::openSubmissionApproval(QDialog* dialog)
+{
+    approval_ = dialog;
+    // 业务回调先处理接受、拒绝或失效，再投影提交结果，避免中途闪回空闲。
+    connect(dialog, &QDialog::finished, this, &Workbench::updateStartPageActivity);
+    dialog->open();
+    updateStartPageActivity();
+}
+
+QString Workbench::startPageActivity() const
+{
+    if (archived_) return QStringLiteral("idle");
+    if (approval_ || questions_->currentQuestion()) return QStringLiteral("approval");
+    if (!activeRun_.isEmpty()) {
+        const auto active = std::find_if(turns_.crbegin(), turns_.crend(), [this](const auto& turn) {
+            return turn.runId == activeRun_;
+        });
+        if (active != turns_.crend() && !active->cancelled && active->error.isEmpty())
+            return hasLiveApproval(*active) ? QStringLiteral("approval") : QStringLiteral("work");
+    }
+    if (submitting_ && *submitting_ == draftKey()) return QStringLiteral("work");
+    if (const auto* review = displayedPlanReview(); review && review->available) {
+        using State = ports::PlanReviewState;
+        if (review->state == State::Pending || review->state == State::Decided) {
+            if (review->busy || !reviewPending_.isEmpty()) return QStringLiteral("work");
+            if (review->mayDecide) return QStringLiteral("approval");
+        }
+    }
+    return QStringLiteral("idle");
+}
+
+void Workbench::updateStartPageActivity()
+{
+    setProperty("PluginRuntimeStartPageActivity", startPageActivity());
+}
+
 void Workbench::updateActions()
 {
     const bool running = !activeRun_.isEmpty();
@@ -678,6 +715,7 @@ void Workbench::updateActions()
     completions_->setDirectoriesAvailable(canCompleteDirectory());
     editor_->setPlaceholderText(archived_ ? tr("恢复归档后可继续对话") :
         preset_ == "material-workflow" && !file_ && !document_ ? tr("添加一份资料，再输入摘要指令") : tr("想聊点什么？"));
+    updateStartPageActivity();
 }
 
 QString Workbench::draftKey() const
@@ -769,7 +807,7 @@ void Workbench::submit(ports::SubmitIntent intent, QString generation)
     const auto review = reviewChoice_;
     if (review || !directories.isEmpty()) pendingScope_.emplace();
     const auto origin = draftKey();
-    submitting_ = true;
+    submitting_ = origin;
     showError({});
     updateActions();
     const bool read = readDraft_.has_value();
@@ -802,7 +840,7 @@ void Workbench::submit(ports::SubmitIntent intent, QString generation)
             const bool scoped = view->pendingScope_.has_value();
             view->pendingScope_.reset();
             view->directAdmission_.reset();
-            view->submitting_ = false;
+            view->submitting_.reset();
             if (read && view->draftKey() == origin && view->readDraft_) view->clearAttachment();
             if (!result.hasValue()) {
                 if (direct && direct->stopping && result.error().code == pr::ErrorCode::OperationCancelled) {

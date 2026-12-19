@@ -17,6 +17,7 @@
 #include <QDateTime>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QFileDialog>
 #include <QFontDatabase>
 #include <QLabel>
@@ -241,6 +242,12 @@ struct Scene {
     }
     QPushButton* button(const char* id) { return child<QPushButton>(*view, id); }
     QPlainTextEdit* editor() { return child<QPlainTextEdit>(*view, "LoomAiComposer"); }
+    QString activity() const
+    {
+        const auto value = view->property("PluginRuntimeStartPageActivity");
+        CHECK(value.type() == QVariant::String);
+        return value.toString();
+    }
 };
 
 void admission()
@@ -253,10 +260,12 @@ void admission()
     QTest::keyClick(editor, Qt::Key_Return, Qt::ShiftModifier);
     CHECK(editor->toPlainText() == "测试\n");
     CHECK(port.submissions.isEmpty());
+    CHECK(scene.activity() == "idle");
     QTest::keyClick(editor, Qt::Key_Return);
     scene.button("LoomAiSend")->click();
     wait();
     CHECK(port.submissions.size() == 1);
+    CHECK(scene.activity() == "work");
     CHECK(!port.submissions[0].submissionId.isEmpty());
     CHECK(port.submissions[0].text == "测试");
     CHECK(port.submissions[0].route.model == "qwen35-4b");
@@ -265,6 +274,7 @@ void admission()
     wait();
     CHECK(editor->toPlainText() == "测试\n");
     CHECK(child<QLabel>(*scene.view, "LoomAiError")->text() == "request rejected");
+    CHECK(scene.activity() == "idle");
 
     port.acceptance = pr::Promise<void>();
     scene.button("LoomAiSend")->click();
@@ -288,6 +298,7 @@ void admission()
     wait();
     CHECK(child<QTextBrowser>(*scene.view, "LoomAiReply") == reply);
     CHECK(reply->toPlainText() == "答案");
+    CHECK(scene.activity() == "work");
     CHECK(editor->toPlainText() == "下次的草稿");
     CHECK(port.submissions.size() == 2);
     scene.button("LoomAiStop")->click();
@@ -297,6 +308,7 @@ void admission()
     port.state.turns[0].cancelled = true;
     port.publish();
     CHECK(scene.button("LoomAiStop")->isHidden());
+    CHECK(scene.activity() == "idle");
     CHECK(scene.button("LoomAiBranch")->isHidden());
     scene.button("LoomAiNewConversation")->click();
     wait();
@@ -306,6 +318,32 @@ void admission()
     CHECK(editor->toPlainText() == "下次的草稿");
     scene.view.reset();
     CHECK(!port.observer);
+}
+
+void activityScope()
+{
+    Scene scene;
+    auto& port = *scene.sessions;
+    port.state.sessions = {{"A", "上次提交"}, {"B", "当前会话"}};
+    port.state.selectedId = "A";
+    port.publish();
+    scene.editor()->setPlainText("问题");
+    scene.button("LoomAiSend")->click();
+    wait();
+    CHECK(scene.activity() == "work");
+    port.state.selectedId = "B";
+    port.state.busy = true;
+    port.publish();
+    CHECK(scene.activity() == "idle");
+    port.state.turns = {{"new", "另一轮", {}, {}, true}};
+    port.publish();
+    port.acceptance.resolve();
+    wait();
+    CHECK(scene.activity() == "work");
+    port.state.turns.first().running = false;
+    port.state.turns.first().error = "已失败";
+    port.publish();
+    CHECK(scene.activity() == "idle");
 }
 
 void navigation()
@@ -356,6 +394,7 @@ void settings()
     scene.button("LoomAiModel")->click();
     wait();
     auto* dialog = child<QDialog>(*scene.view, "LoomAiModelSettings");
+    CHECK(scene.activity() == "idle");
     CHECK(child<QLineEdit>(*dialog, "LoomAiCredential")->text().isEmpty());
     auto* images = child<QCheckBox>(*dialog, "LoomAiEnableImageInput");
     images->setChecked(true);
@@ -513,8 +552,9 @@ void catalog()
 {
     Scene scene;
     auto& port = *scene.sessions;
-    port.state.workspaces = {{"child", "子项目", "D:/Loom/work"}, {"root", "父项目", "D:/Loom"},
-                             {"other", "相近前缀", "D:/Loom2"}};
+    const auto root = QDir::root().filePath("Loom");
+    port.state.workspaces = {{"child", "子项目", root + "/work"}, {"root", "父项目", root},
+                             {"other", "相近前缀", root + "2"}};
     port.state.sessions = {{"a", "子会话", "child", false, false, "b"}, {"b", "另一会话", "child"},
                            {"c", "根会话", "root"}, {"d", "无关会话", "other"}};
     port.publish();
@@ -780,11 +820,14 @@ void goalApproval()
         return scene.button("LoomAiAllowTool")->isVisible();
     };
     CHECK(!goal.agent && refresh());
+    CHECK(scene.activity() == "approval");
     port.state.sessions.first().archived = true;
     CHECK(!refresh());
+    CHECK(scene.activity() == "idle");
     port.state.sessions.first().archived = false;
     goal.cancelled = true;
     CHECK(!refresh());
+    CHECK(scene.activity() == "idle");
     goal.cancelled = false;
     CHECK(refresh());
     scene.button("LoomAiAllowTool")->click();
@@ -792,9 +835,11 @@ void goalApproval()
     CHECK(port.decisions == 1 && port.approved && port.decisionRun == goal.runId && port.decisionId == "search");
     goal.pendingActionId.clear();
     CHECK(!refresh());
+    CHECK(scene.activity() == "work");
     goal.running = false;
     goal.pendingActionId = "old";
     CHECK(!refresh());
+    CHECK(scene.activity() == "idle");
 }
 
 void enhanced()
@@ -2098,8 +2143,10 @@ void historyConsent()
     };
     scene.editor()->setPlainText("继续");
     confirm();
+    CHECK(scene.activity() == "approval");
     scene.button("LoomAiReject")->click();
     wait();
+    CHECK(scene.activity() == "idle");
     CHECK(port.submissions.isEmpty() && scene.editor()->toPlainText() == "继续");
     confirm();
     port.state.historyApproval = QByteArray(64, 'b');
@@ -2115,6 +2162,7 @@ void historyConsent()
     scene.button("LoomAiApprove")->click();
     wait();
     CHECK(port.submissions.size() == 1 && !port.submissions.first().currentOnly);
+    CHECK(scene.activity() == "work");
     CHECK(port.submissions.first().historyApproval == port.state.historyApproval);
     port.acceptance.resolve();
     wait();
@@ -2368,6 +2416,7 @@ void presets()
     port.publish();
     wait();
     CHECK(!editor->isVisible());
+    CHECK(scene.activity() == "approval");
     child<QPlainTextEdit>(*scene.view, "LoomAiQuestionCustomText")->setPlainText("中文");
     scene.button("LoomAiQuestionNext")->click();
     scene.button("LoomAiQuestionSkip")->click();
@@ -2381,6 +2430,7 @@ void presets()
     port.publish();
     wait();
     CHECK(editor->isVisible());
+    CHECK(scene.activity() == "idle");
 }
 
 void persistence()
@@ -2582,6 +2632,12 @@ void questionHistory()
     details->state.historyId = "H";
     details->observer(details->state);
     CHECK(batches->count() == 2);
+    state.turns.first().question.reset();
+    session.publish();
+    CHECK(batches->count() == 1 && scene.activity() == "idle");
+    state.turns.first().question = turn.question;
+    session.publish();
+    CHECK(scene.activity() == "approval");
     scene.view->bindQuestionHistory({});
     stale(snapshot);
     CHECK(!past->observer && batches->count() == 1 && scene.button("LoomAiSubmitQuestion")->isEnabled());
@@ -3854,6 +3910,7 @@ void planReview()
     port.publish();
     wait();
     CHECK(status() == "等待审核" && !visible("LoomAiPlanStep"));
+    CHECK(scene.activity() == "approval");
     auto* steps = child<QPlainTextEdit>(*scene.view, "LoomAiPlanReviewSteps");
     CHECK(steps->isReadOnly() && steps->toPlainText() == "1. <b>核对需求</b>\n2. 分配任务");
     CHECK(!scene.button("LoomAiCopy")->isVisible());
@@ -3870,6 +3927,7 @@ void planReview()
     scene.button("LoomAiRejectPlanReview")->click();
     wait();
     CHECK(service->decisions.isEmpty() && !visible("LoomAiPlanReview"));
+    CHECK(scene.activity() == "idle");
     review.draft->scope.workspaceId = "other";
     review.digest = planReviewDigest(*review.draft);
     port.publish();
@@ -3883,12 +3941,14 @@ void planReview()
     review.available = false;
     port.publish();
     CHECK(!scene.button("LoomAiRejectPlanReview")->isEnabled());
+    CHECK(scene.activity() == "idle");
     review.available = true;
     port.publish();
     scene.button("LoomAiApprovePlanReview")->click();
     scene.button("LoomAiRejectPlanReview")->click();
     wait();
     CHECK(service->decisions.size() == 1 && service->decisions.last().choice == Choice::Approve);
+    CHECK(scene.activity() == "work");
     review.state = State::Decided;
     review.choice = Choice::Approve;
     review.busy = true;
@@ -3903,6 +3963,7 @@ void planReview()
     attach();
     wait();
     CHECK(status().contains("已记录批准") && !visible("LoomAiRejectPlanReview") && !visible("LoomAiApprovePlanReview"));
+    CHECK(scene.activity() == "approval");
     CHECK(service->decisions.size() == 1);
     scene.button("LoomAiContinuePlanReview")->click();
     wait();
@@ -3915,6 +3976,7 @@ void planReview()
     service->pending.resolve();
     wait();
     CHECK(status() == "计划已批准" && !visible("LoomAiPlanReviewSteps") && !visible("LoomAiContinuePlanReview"));
+    CHECK(scene.activity() == "idle");
     CHECK(!child<QTextBrowser>(*scene.view, "LoomAiReply")->isVisible());
     CHECK(scene.button("LoomAiCopy")->isVisible() && scene.button("LoomAiReport")->isVisible());
     child<QCheckBox>(*scene.view, "LoomAiPlanStep")->click();
@@ -4080,6 +4142,7 @@ void retry()
               scene.button("LoomAiRemoveAttachment")->accessibleName().contains("draft.md"));
     };
     const auto message = open("failed");
+    CHECK(scene.activity() == "approval");
     CHECK(message.contains(route.model) && message.contains(route.endpoint) && message.contains("original.md") &&
           message.contains("不附加会话历史") && !message.contains("draft.md") && !message.contains("未发送的新问题"));
     auto* prompt = child<QPlainTextEdit>(*consent(), "LoomAiRetryPrompt");
@@ -4087,6 +4150,7 @@ void retry()
     scene.button("LoomAiReject")->click();
     wait();
     CHECK(!consent() && retries->tokens.isEmpty());
+    CHECK(scene.activity() == "idle");
     preserved();
     state.turns[0].agent = retries->offers[0].agent = true;
     state.turns[0].presetId = retries->offers[0].presetId = "material-workflow";
@@ -4153,12 +4217,14 @@ void retry()
     confirm->click();
     wait();
     CHECK(retries->tokens.size() == 1 && retries->tokens.first() == "source-a" && !retries->requests.first().isEmpty());
+    CHECK(scene.activity() == "work");
     CHECK(retries->route.model == route.model && retries->route.endpoint == route.endpoint &&
           retries->route.revision == route.revision && !button("cancelled") && !scene.button("LoomAiSend")->isEnabled());
     preserved();
     retries->acceptance.reject(pr::makeError(pr::ErrorCode::ConfigConflict, "retry declined"));
     wait();
     CHECK(child<QLabel>(*scene.view, "LoomAiError")->text() == "retry declined");
+    CHECK(scene.activity() == "idle");
     preserved();
     retries->acceptance = pr::Promise<void>();
     open("failed");
@@ -4263,7 +4329,7 @@ int main(int argc, char** argv)
             ran = true;
             for (auto test : cases) test();
         };
-        run("start_conversation", {admission, navigation, settings, modelDiscovery});
+        run("start_conversation", {admission, activityScope, navigation, settings, modelDiscovery});
         run("session_history", {catalog, summaries, persistence, detailViews, automaticTitles});
         run("materials", {browser, imageInput, documents});
         run("history_consent", {historyConsent});
