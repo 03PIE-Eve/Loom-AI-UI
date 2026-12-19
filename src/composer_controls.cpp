@@ -7,6 +7,7 @@
 #include "presentation.hpp"
 
 #include <QApplication>
+#include <QElapsedTimer>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QListWidget>
@@ -15,6 +16,7 @@
 #include <QPlainTextEdit>
 #include <QSlider>
 #include <QStylePainter>
+#include <QTimer>
 #include <QVBoxLayout>
 
 namespace loom::chat {
@@ -110,6 +112,41 @@ QFrame* popup(Workbench& view, GlassMap& glass, const char* id)
     panel->hide();
     glass.watch(panel, GlassMap::Surface::Floating);
     return panel;
+}
+
+/** @brief 仅引用视图固定的控件及其提示文字，不读取编辑内容。 */
+struct Label {
+    QWidget* widget;
+    QString text;
+};
+
+/** @brief 在窗口可见时分批填充 Qt 字宽缓存，不触发隐藏面板的布局。 */
+void measureLabels(QFrame* panel, QVector<Label> labels)
+{
+    auto* timer = new QTimer(panel);
+    timer->setObjectName("LoomAiMeasureLabels");
+    QObject::connect(timer, &QTimer::timeout, timer, [timer, panel, labels, offset = 0]() mutable {
+        if (panel->window()->isVisible() && !panel->layout()->isEnabled()) {
+            QElapsedTimer budget;
+            budget.start();
+            const auto& label = labels.first();
+            const auto metrics = label.widget->fontMetrics();
+            while (offset < label.text.size()) {
+                const int length = label.text.at(offset).isHighSurrogate() ? 2 : 1;
+                metrics.horizontalAdvance(label.text.mid(offset, length));
+                offset += length;
+                // 单次系统字体查询不可中断。超过一毫秒就把剩余字符留给下一次。
+                if (budget.elapsed() >= 1) break;
+            }
+            if (offset < label.text.size()) return;
+            labels.removeFirst();
+            offset = 0;
+            if (!labels.isEmpty()) return;
+        }
+        timer->stop();
+        timer->deleteLater();
+    });
+    timer->start(16);
 }
 }
 
@@ -230,7 +267,8 @@ void ComposerControls::buildPolicy()
     layout->setContentsMargins(7, 7, 7, 7);
     auto* title = new QHBoxLayout;
     title->setContentsMargins(4, 0, 4, 0);
-    title->addWidget(new QLabel(tr("如何批准 Loom 的操作？"), policyPanel_), 1);
+    auto* heading = new QLabel(tr("如何批准 Loom 的操作？"), policyPanel_);
+    title->addWidget(heading, 1);
     auto* info = action(policyPanel_, "LoomAiPolicyInfo", tr("了解更多"));
     title->addWidget(info);
     layout->addLayout(title);
@@ -262,6 +300,9 @@ void ComposerControls::buildPolicy()
     mode->hide();
     connect(mode, &QPushButton::clicked, this, [this] { dismiss(); view_.setAgent(!view_.agent_); });
     layout->addWidget(mode);
+    measureLabels(policyPanel_, {{view_.editor_, view_.editor_->placeholderText()}, {heading, heading->text()},
+                                 {info, info->text()}, {ask, ask->text()}, {assisted, assisted->text()},
+                                 {full, full->text()}});
 }
 
 void ComposerControls::updateMode(const QString& label)

@@ -32,6 +32,7 @@
 #include <QSlider>
 #include <QTest>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QTextBrowser>
 #include <QTreeWidget>
 #include <iostream>
@@ -224,7 +225,8 @@ struct Scene {
     pr::ProviderHandle summary = services.stage<SessionSummaryPort>({sessionSummaryKey}, summaries).value();
     std::unique_ptr<Workbench> view;
 
-    Scene()
+    /** @brief 可在首个事件循环前检查视图的创建和卸载。 */
+    explicit Scene(bool settle = true)
     {
         CHECK(settings.publish().hasValue());
         CHECK(history.publish().hasValue());
@@ -236,7 +238,7 @@ struct Scene {
         view->setProperty("PluginRuntimeReducedMotion", true);
         view->resize(920, 640);
         view->show();
-        wait();
+        if (settle) wait();
     }
     ~Scene()
     {
@@ -270,7 +272,12 @@ struct Scene {
 /** @brief Qt 为入场模糊取图时也会派发隐藏控件的尺寸事件。仅首次使用才布局。 */
 void firstPanelLayout()
 {
-    Scene scene;
+    Scene scene(false);
+    auto* policy = child<QFrame>(*scene.view, "LoomAiPolicyPanel");
+    QPointer<QTimer> measure = child<QTimer>(*policy, "LoomAiMeasureLabels");
+    scene.editor()->setPlainText("不修改草稿");
+    CHECK(QTest::qWaitFor([&] { return measure.isNull(); }));
+    CHECK(scene.editor()->toPlainText() == "不修改草稿");
     auto* composer = child<QFrame>(*scene.view, "LoomAiComposerCard");
     CHECK(!composer->grab().isNull());
     for (const auto* id : {"LoomAiPolicyPanel", "LoomAiModelPanel", "LoomAiVoicePanel",
@@ -293,6 +300,24 @@ void firstPanelLayout()
     checkPanel("LoomAiModel", "LoomAiModelPanel");
     checkPanel("LoomAiMic", "LoomAiVoicePanel");
     checkPanel("LoomAiSessionsToggle", "LoomAiSidebar");
+    CHECK(!policy->findChild<QTimer*>("LoomAiMeasureLabels"));
+}
+
+/** @brief 立即操作、隐藏窗口或卸载视图均可中断分批测量。 */
+void interruptLabelMeasurement()
+{
+    const auto check = [](auto interrupt) {
+        Scene scene(false);
+        QPointer<QTimer> timer = child<QTimer>(*scene.view, "LoomAiMeasureLabels");
+        interrupt(scene);
+        CHECK(QTest::qWaitFor([&] { return timer.isNull(); }));
+    };
+    check([](Scene& scene) {
+        scene.button("LoomAiPolicy")->click();
+        CHECK(child<QFrame>(*scene.view, "LoomAiPolicyPanel")->isVisible());
+    });
+    check([](Scene& scene) { scene.view->hide(); });
+    check([](Scene& scene) { scene.view.reset(); });
 }
 
 /** @brief 同一时刻只展开一个浮层。强度、策略说明和麦克风不提交模型请求。 */
@@ -4568,7 +4593,7 @@ int main(int argc, char** argv)
             ran = true;
             for (auto test : cases) test();
         };
-        run("overview", {firstPanelLayout, overviewControls, quickModelSelection, overviewLayout});
+        run("overview", {firstPanelLayout, interruptLabelMeasurement, overviewControls, quickModelSelection, overviewLayout});
         run("start_conversation", {admission, activityScope, readingArea, navigation, settings, modelDiscovery});
         run("session_history", {catalog, summaries, persistence, detailViews, automaticTitles});
         run("materials", {browser, imageInput, documents});
