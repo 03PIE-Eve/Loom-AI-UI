@@ -320,6 +320,38 @@ void admission()
     CHECK(!port.observer);
 }
 
+void readingArea()
+{
+    Scene scene;
+    auto* composer = child<QFrame>(*scene.view, "LoomAiComposerCard");
+    const auto property = "PluginRuntimeStartPageReadingBottom";
+    auto bottom = [&] {
+        const auto value = scene.view->property(property);
+        CHECK(value.type() == QVariant::Int);
+        CHECK(value.toInt() == composer->mapTo(scene.view.get(), QPoint()).y());
+        return value.toInt();
+    };
+    const int initial = bottom();
+    scene.view->resize(760, 760);
+    wait();
+    const int taller = bottom();
+    CHECK(taller > initial);
+    const int height = composer->height();
+    scene.editor()->setPlainText("1\n2\n3\n4\n5\n6\n7\n8");
+    wait();
+    const int multiline = bottom();
+    CHECK(composer->height() > height && multiline < taller);
+
+    scene.view->hide();
+    scene.view->resize(660, 500);
+    scene.editor()->clear();
+    wait();
+    CHECK(scene.view->property(property).toInt() == multiline);
+    scene.view->show();
+    wait();
+    CHECK(bottom() < multiline);
+}
+
 void activityScope()
 {
     Scene scene;
@@ -4329,7 +4361,7 @@ int main(int argc, char** argv)
             ran = true;
             for (auto test : cases) test();
         };
-        run("start_conversation", {admission, activityScope, navigation, settings, modelDiscovery});
+        run("start_conversation", {admission, activityScope, readingArea, navigation, settings, modelDiscovery});
         run("session_history", {catalog, summaries, persistence, detailViews, automaticTitles});
         run("materials", {browser, imageInput, documents});
         run("history_consent", {historyConsent});

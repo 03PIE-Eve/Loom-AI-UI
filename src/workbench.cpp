@@ -104,6 +104,8 @@ Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Sche
     sidebar_->hide();
     buildComposer();
     column->addWidget(composer_);
+    column_->installEventFilter(this);
+    composer_->installEventFilter(this);
     toggle_ = iconButton(this, "LoomAiSessionsToggle", tr("展开会话侧栏"), Glyph::Expand);
     toggle_->setCheckable(true);
     toggle_->setFocusPolicy(Qt::TabFocus);
@@ -329,6 +331,18 @@ void Workbench::buildComposer()
     line->addWidget(send_);
     line->addWidget(stop_);
     stack->addLayout(line);
+}
+
+bool Workbench::eventFilter(QObject* watched, QEvent* event)
+{
+    const auto type = event->type();
+    if ((watched == composer_ || watched == column_) &&
+        (type == QEvent::Show || type == QEvent::Move || type == QEvent::Resize || type == QEvent::LayoutRequest) &&
+        composer_->isVisible()) {
+        // 输入框换行和附件也会挤压阅读区域，隐藏时保留上次实际显示的位置。
+        setProperty("PluginRuntimeStartPageReadingBottom", composer_->mapTo(this, QPoint()).y());
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void Workbench::resizeEvent(QResizeEvent* event)

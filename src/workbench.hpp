@@ -93,6 +93,7 @@ public:
     void bindWorkspaceReviews(WorkspaceReviews source);
 
 protected:
+    bool eventFilter(QObject*, QEvent*) override;
     void resizeEvent(QResizeEvent*) override;
     void showEvent(QShowEvent*) override;
     void hideEvent(QHideEvent*) override;
