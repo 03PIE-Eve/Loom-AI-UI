@@ -2,6 +2,9 @@
 #include "composer_menu.hpp"
 #include "presentation.hpp"
 #include "sidebar.hpp"
+#include "materials.hpp"
+#include <QShortcut>
+#include <QDialog>
 
 #include <QEvent>
 #include <QMenu>
@@ -12,7 +15,9 @@ Files::Files(Workbench* owner) : owner_(owner)
 {
     toggle_ = iconButton(owner_, "LoomAiFiles", tr("工作区文件"), Glyph::Folder);
     toggle_->setCheckable(true);
-    toggle_->hide();
+    toggle_->setFixedSize(32, 32);
+    toggle_->setEnabled(false);
+    toggle_->setToolTip(tr("工作区文件服务尚未启用"));
     connect(toggle_, &QPushButton::clicked, this, &Files::toggle);
 }
 
@@ -48,13 +53,20 @@ void Files::mount(ports::WorkspaceBrowserPort& source, pr::CancellationToken lif
     if (widget.parent() || widget.thread() != thread() || widget.testAttribute(Qt::WA_DeleteOnClose)) return;
     widget.hide();
     widget.setParent(owner_);
-    widget.setAutoFillBackground(true);
+    widget.setProperty("workspaceSidePanel", true);
+    widget.setAttribute(Qt::WA_StyledBackground);
+    widget.setAutoFillBackground(false);
+    owner_->glass_->watch(&widget, GlassMap::Surface::Floating);
+    auto* escape = new QShortcut(QKeySequence(Qt::Key_Escape), &widget);
+    escape->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(escape, &QShortcut::activated, this, [this] { hidePanel(); toggle_->setFocus(); });
     widget.installEventFilter(this);
     lifetime_ = lifetime;
     directories_ = std::move(directories);
     panel_ = std::move(candidate);
     panel_->setScope(scope_);
-    toggle_->show();
+    toggle_->setEnabled(true);
+    toggle_->setToolTip(toggle_->accessibleName());
     owner_->updateActions();
     owner_->layoutContent();
 }
@@ -71,7 +83,8 @@ void Files::detach()
     widget.hide();
     widget.setParent(nullptr);
     panel_.reset();
-    toggle_->hide();
+    toggle_->setEnabled(false);
+    toggle_->setToolTip(tr("工作区文件服务尚未启用"));
     toggle_->setChecked(false);
     owner_->invalidateFile();
     owner_->updateActions();
@@ -121,9 +134,11 @@ void Files::toggle()
         menu->popup(toggle_->mapToGlobal(toggle_->rect().bottomLeft()));
         return;
     }
+    if (owner_->deliverablesDialog_) owner_->deliverablesDialog_->reject();
     if (owner_->width() < 920) owner_->setSidebar(false, false);
     panel_->widget().show();
     panel_->widget().raise();
+    revealPanel(&panel_->widget());
 }
 
 void Files::hidePanel()
@@ -182,10 +197,10 @@ bool Files::eventFilter(QObject* object, QEvent* event)
 
 int Files::arrange(int width, int height)
 {
-    toggle_->move(width - toggle_->width() - 11, 10);
+    toggle_->move(width - toggle_->width() - (width <= 580 ? 7 : 11) - 35, 7);
     if (!open()) return 0;
-    const int span = width < 655 ? width - 18 : qBound(310, width * 40 / 100, 405);
-    panel_->widget().setGeometry(width - span - 9, 44, span, qMax(1, height - 53));
+    const int span = qMax(1, qMin(320, width - 18));
+    panel_->widget().setGeometry(width - span - 9, 45, span, qMax(1, height - 83));
     return span + 9;
 }
 

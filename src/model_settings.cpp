@@ -159,6 +159,32 @@ void ModelSettings::invalidateCatalog()
     refreshAvailability();
 }
 
+pr::Task<void> ModelQuery::request(Models& models, ModelCatalog& catalog, const Scheduler& scheduler)
+{
+    // 列表在调度线程写入。服务租约必须覆盖异步请求和列表写入。
+    const auto collect = [names = names, scheduler](pr::Task<QStringList> pending) {
+        pr::Promise<void> settled;
+        pending.thenOn(scheduler, [settled, names](const pr::Result<QStringList>& result) {
+            if (!result.hasValue()) settled.reject(result.error());
+            else { *names = result.value(); settled.resolve(); }
+        });
+        return settled.task();
+    };
+    const auto key = std::make_shared<PendingCredential>();
+    const bool useSaved = !credential.has_value();
+    if (credential) key->bytes = std::move(*credential);
+    return catalog ?
+        catalog->invoke([collect, endpoint = endpoint, cancel = cancel, key, useSaved, revision = revision]
+                        (ports::ModelCatalogPort& source) {
+            std::optional<QByteArray> input;
+            if (!useSaved) input.emplace(std::move(key->bytes));
+            return collect(source.discover(endpoint, revision, std::move(input), cancel));
+        }) :
+        models.invoke([collect, endpoint = endpoint, cancel = cancel](ports::ModelSettingsPort& source) {
+            return collect(source.discover(endpoint, cancel));
+        });
+}
+
 void ModelSettings::discover()
 {
     refreshAvailability();
@@ -170,29 +196,10 @@ void ModelSettings::discover()
     hint_->setText(tr("正在获取模型列表…"));
     const auto endpoint = endpoint_->text().trimmed();
     auto names = std::make_shared<QStringList>();
-    // Keep the service lease until the typed operation and its owner-thread callback settle.
-    const auto collect = [names, scheduler = scheduler_](pr::Task<QStringList> pending) {
-        pr::Promise<void> settled;
-        pending.thenOn(scheduler, [settled, names](const pr::Result<QStringList>& result) {
-            if (!result.hasValue()) settled.reject(result.error());
-            else { *names = result.value(); settled.resolve(); }
-        });
-        return settled.task();
-    };
-    const auto key = std::make_shared<PendingCredential>();
-    key->bytes = credential_->text().toUtf8();
-    const bool useSaved = endpoint == route_.endpoint && route_.hasCredential &&
-                          !clear_->isChecked() && key->bytes.isEmpty();
-    const auto request = catalog_ ?
-        catalog_->invoke([collect, endpoint, cancel, key, useSaved, revision = route_.revision]
-                         (ports::ModelCatalogPort& source) {
-            std::optional<QByteArray> input;
-            if (!useSaved) input.emplace(std::move(key->bytes));
-            return collect(source.discover(endpoint, revision, std::move(input), cancel));
-        }) :
-        models_.invoke([collect, endpoint, cancel](ports::ModelSettingsPort& source) {
-            return collect(source.discover(endpoint, cancel));
-        });
+    ModelQuery query{endpoint, route_.revision, credential_->text().toUtf8(), cancel, names};
+    if (endpoint == route_.endpoint && route_.hasCredential && !clear_->isChecked() && query.credential->isEmpty())
+        query.credential.reset();
+    const auto request = query.request(models_, catalog_, scheduler_);
     request.thenOn(scheduler_, [view = QPointer<ModelSettings>(this), names, cancel](const pr::Result<void>& result) {
         if (!view) return;
         view->discovering_ = false;

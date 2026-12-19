@@ -1,6 +1,10 @@
 #include "workbench.hpp"
 #include "files.hpp"
 #include "composer_menu.hpp"
+#include "composer_controls.hpp"
+#include "materials.hpp"
+#include "usage_meter.hpp"
+#include <QPainter>
 #include "model_settings.hpp"
 #include "presentation.hpp"
 #include "sidebar.hpp"
@@ -9,6 +13,7 @@
 #include "user_question_card.hpp"
 
 #include <QAbstractTextDocumentLayout>
+#include <QDynamicPropertyChangeEvent>
 #include <QFrame>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
@@ -16,6 +21,7 @@
 #include <QMenu>
 #include <QPlainTextEdit>
 #include <QShortcut>
+#include <QSignalBlocker>
 #include <QTimer>
 #include <QUuid>
 #include <QVariantAnimation>
@@ -72,12 +78,16 @@ Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Sche
     setObjectName("LoomAiStartConversation");
     setAccessibleName(tr("会话"));
     setAutoFillBackground(false);
+    setProperty("PluginRuntimeStartPageFooter", 24);
+    setProperty("PluginRuntimeStartPageOverview", true);
+    glass_ = new GlassMap(this);
+    usage_ = new UsageMeter(this);
     column_ = new QWidget(this);
     auto* column = new QVBoxLayout(column_);
     column->setContentsMargins(0, 0, 0, 0);
-    column->setSpacing(6);
+    column->setSpacing(9);
     column->setSizeConstraint(QLayout::SetNoConstraint);
-    transcript_ = new Transcript(column_, [this](QString session, QString run) {
+    transcript_ = new Transcript(column_, *glass_, [this](QString session, QString run) {
         command({ports::SessionAction::Branch, session, run});
     }, [this](QString run, QString action, bool allow, bool retain) { decide(run, action, allow, retain); },
        [this](const QString& run) { openSearch(run); },
@@ -102,11 +112,14 @@ Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Sche
     sidebar_ = new Sidebar(this, [this](ports::SessionCommand input) { command(std::move(input)); },
                            [this](QMenu* menu) { addSessionSettings(menu); });
     sidebar_->hide();
+    glass_->watch(sidebar_, GlassMap::Surface::Sidebar);
+    glass_->watch(questions_);
     buildComposer();
     column->addWidget(composer_);
     column_->installEventFilter(this);
     composer_->installEventFilter(this);
     toggle_ = iconButton(this, "LoomAiSessionsToggle", tr("展开会话侧栏"), Glyph::Expand);
+    toggle_->setFixedSize(32, 32);
     toggle_->setCheckable(true);
     toggle_->setFocusPolicy(Qt::TabFocus);
     connect(toggle_, &QPushButton::clicked, this, [this] { setSidebar(!open_); });
@@ -132,9 +145,14 @@ Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Sche
     buildResults();
     slide_ = new QVariantAnimation(this);
     slide_->setDuration(380);
-    slide_->setEasingCurve(QEasingCurve::OutCubic);
+    QEasingCurve ease(QEasingCurve::BezierSpline);
+    ease.addCubicBezierSegment({.24, .73}, {.25, 1.}, {1., 1.});
+    slide_->setEasingCurve(ease);
     connect(slide_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
-        progress_ = value.toReal();
+        if (reduceMotion(this)) {
+            slide_->stop();
+            progress_ = open_ ? 1. : 0.;
+        } else progress_ = value.toReal();
         layoutContent();
     });
 
@@ -172,6 +190,8 @@ Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Sche
 
 Workbench::~Workbench()
 {
+    if (appearanceHost_) appearanceHost_->removeEventFilter(this);
+    controls_->dismiss();
     closeResults();
     revokeFileReview();
     closeFileReview();
@@ -186,16 +206,18 @@ Workbench::~Workbench()
     workflowsSubscription_.reset();
     subscription_.reset();
     files_->detach();
+    delete controls_;
+    delete glass_;
     delete completions_;
 }
 
 void Workbench::buildComposer()
 {
-    composer_ = new QFrame(column_);
-    composer_->setObjectName("LoomAiComposerCard");
+    composer_ = new ComposerCard(column_);
+    glass_->watch(composer_);
     auto* stack = new QVBoxLayout(composer_);
-    stack->setContentsMargins(10, 9, 10, 9);
-    stack->setSpacing(4);
+    stack->setContentsMargins(10, 9, 10, 8);
+    stack->setSpacing(2);
     attachment_ = new QPushButton(composer_);
     attachment_->setObjectName("LoomAiRemoveAttachment");
     attachment_->setProperty("inlineAction", true);
@@ -235,112 +257,34 @@ void Workbench::buildComposer()
     stack->addWidget(editor_);
     buildFileReview(stack);
     connect(editor_, &QPlainTextEdit::textChanged, this, [this] { updateActions(); });
-    auto* line = new QHBoxLayout;
-    line->setSpacing(5);
+
     auto* add = iconButton(composer_, "LoomAiMore", tr("更多对话操作"), Glyph::Add);
     connect(add, &QPushButton::clicked, this, [this, add] {
-        auto* menu = new QMenu(this);
-        menu->setObjectName("LoomAiActions");
-        menu->setAttribute(Qt::WA_DeleteOnClose);
-        menu->addAction(tr("新建会话"), sidebar_, &Sidebar::createSession);
-        menu->addAction(tr("搜索会话"), this, [this] { setSidebar(true, false); sidebar_->focusSearch(); });
-        addDetailActions(menu);
-        if (canOpenGoal()) {
-            menu->addAction(tr("会话目标…"), this, &Workbench::openGoal)->setObjectName("LoomAiOpenGoal");
-        }
-        if (canOpenReminders()) {
-            menu->addAction(tr("会话提醒…"), this, &Workbench::openReminders)->setObjectName("LoomAiReminders");
-        }
-        if (canOpenSchedules()) {
-            menu->addAction(tr("定时工作流…"), this, [this] { openSchedules(); })->setObjectName("LoomAiSchedules");
-        }
-        if (canLaunchWorkflow()) {
-            menu->addAction(tr("运行工作流…"), this, &Workbench::launchWorkflow)->setObjectName("LoomAiStartWorkflow");
-        }
-        if (acceptsAttachment()) {
-            menu->addAction(tr("添加文档…"), this, &Workbench::chooseDocument)->setObjectName("LoomAiAddDocument");
-            for (auto it = turns_.crbegin(); it != turns_.crend(); ++it) {
-                if (it->answer.isEmpty() || it->running || it->cancelled || !it->error.isEmpty() || it->question) continue;
-                menu->addAction(tr("引用最近回答…"), this, [this, run = it->runId] {
-                    chooseExcerpt(run);
-                })->setObjectName("LoomAiAddExcerpt");
-                break;
-            }
-        }
-        if (agentAvailable_ && !presets_.isEmpty()) {
-            auto* presets = menu->addMenu(tr("Agent 预设"));
-            presets->setObjectName("LoomAiPresets");
-            presets->addAction(tr("默认 Agent"), this, [this] { choosePreset({}); });
-            for (const auto& item : presets_) {
-                if (item.id == "plan-review" && !reviewAvailable_) continue;
-                const bool skill = ports::isWorkspaceSearchSkillPreset(item.id);
-                if (skill && searchToolGeneration().isEmpty()) continue;
-                auto* action = presets->addAction(displayPreset(item).replace("&", "&&"), this, [this, id = item.id] {
-                    choosePreset(id);
-                });
-                if (skill) {
-                    action->setObjectName("LoomAiWorkspaceSearchSkill");
-                    action->setToolTip(item.id);
-                }
-                action->setData(item.id);
-                action->setEnabled((item.id == "material-workflow" || textSkill(item.id) || (!file_ && !document_)) &&
-                                   !image_ && !readDraft_ && (skill || !search_) && !submitting_ && !archived_);
-                action->setCheckable(true);
-                action->setChecked(preset_ == item.id);
-            }
-        }
-        if (canSearch()) {
-            auto* action = menu->addAction(tr("查找工作区内容"), this, &Workbench::prepareSearch);
-            action->setObjectName("LoomAiSearchWorkspace");
-        }
-        if (route_.imageInputEnabled && !agent_) {
-            auto* attach = menu->addAction(tr("添加图片…"), this, &Workbench::chooseImage);
-            attach->setObjectName("LoomAiAddImage");
-            attach->setEnabled(!archived_ && !submitting_);
-        }
-        if (summaryState_.available || !summaryState_.activeText.isEmpty()) {
-            auto* summary = menu->addAction(tr("会话摘要…"), this, [this] { openSummary(); });
-            summary->setEnabled(!selected_.isEmpty() && activeRun_.isEmpty() && !archived_ && !submitting_);
-        }
-        menu->addAction(tr("模型设置…"), this, &Workbench::openSettings);
-        menu->popup(add->mapToGlobal(QPoint(0, -menu->sizeHint().height() - 4)));
+        controls_->dismiss();
+        showActions(add);
     });
-    line->addWidget(add);
-    mode_ = new QPushButton(composer_);
-    mode_->setObjectName("LoomAiMode");
-    mode_->setProperty("inlineAction", true);
-    mode_->setFixedHeight(28);
-    mode_->setCheckable(true);
-    mode_->setCursor(Qt::PointingHandCursor);
-    connect(mode_, &QPushButton::clicked, this, [this] { setAgent(!agent_); });
-    mode_->hide();
-    line->addWidget(mode_);
-    line->addStretch();
-    model_ = new QPushButton(composer_);
-    model_->setObjectName("LoomAiModel");
-    model_->setProperty("inlineAction", true);
-    model_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    model_->setFixedHeight(28);
-    model_->setCursor(Qt::PointingHandCursor);
-    connect(model_, &QPushButton::clicked, this, &Workbench::openSettings);
-    line->addWidget(model_);
-    send_ = iconButton(composer_, "LoomAiSend", tr("发送 (Enter)"), Glyph::Send);
-    stop_ = iconButton(composer_, "LoomAiStop", tr("停止生成"), Glyph::Stop);
-    connect(send_, &QPushButton::clicked, this, &Workbench::send);
-    connect(stop_, &QPushButton::clicked, this, &Workbench::stop);
-    line->addWidget(send_);
-    line->addWidget(stop_);
-    stack->addLayout(line);
+    controls_ = new ComposerControls(*this, add, stack);
+}
+
+void Workbench::paintEvent(QPaintEvent* event)
+{
+    QWidget::paintEvent(event);
+    QPainter painter(this);
+    glass_->shadows(painter, dark_.value_or(false));
 }
 
 bool Workbench::eventFilter(QObject* watched, QEvent* event)
 {
     const auto type = event->type();
+    if (watched == appearanceHost_ && type == QEvent::DynamicPropertyChange &&
+        static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName() == "PluginRuntimeReducedTransparency")
+        applyTheme();
     if ((watched == composer_ || watched == column_) &&
         (type == QEvent::Show || type == QEvent::Move || type == QEvent::Resize || type == QEvent::LayoutRequest) &&
         composer_->isVisible()) {
         // 输入框换行和附件也会挤压阅读区域，隐藏时保留上次实际显示的位置。
         setProperty("PluginRuntimeStartPageReadingBottom", composer_->mapTo(this, QPoint()).y());
+        controls_->position();
     }
     return QWidget::eventFilter(watched, event);
 }
@@ -354,14 +298,22 @@ void Workbench::resizeEvent(QResizeEvent* event)
 void Workbench::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
+    appearanceHost_ = window();
+    appearanceHost_->installEventFilter(this);
     applyTheme();
     layoutContent();
     refreshModel();
-    if (!entered_) { entered_ = true; revealComposer(composer_); }
+    revealComposer(composer_);
 }
 
 void Workbench::hideEvent(QHideEvent* event)
 {
+    if (appearanceHost_) appearanceHost_->removeEventFilter(this);
+    appearanceHost_ = nullptr;
+    slide_->stop();
+    progress_ = open_ ? 1. : 0.;
+    composer_->setGraphicsEffect(nullptr);
+    controls_->dismiss();
     closeResults();
     revokeFileReview();
     closeFileReview();
@@ -382,44 +334,62 @@ void Workbench::applyTheme()
 {
     const auto surface = parentWidget() ? parentWidget()->palette() : palette();
     const bool dark = surface.color(QPalette::Window).lightness() < 128;
-    if (dark_ && *dark_ == dark) return;
+    const bool solid = window()->property("PluginRuntimeReducedTransparency").toBool();
+    if (dark_ && *dark_ == dark && glass_->solid() == solid) return;
     dark_ = dark;
-    setStyleSheet(sheet(dark));
+    glass_->setSolid(solid);
+    if (solid) composer_->setGraphicsEffect(nullptr);
+    setProperty("loomAiDark", dark);
+    setStyleSheet(sheet(dark, solid));
 }
 
 void Workbench::layoutContent()
 {
-    const int right = files_->arrange(width(), height());
-    directory_->move(width() - directory_->width() - 11 - (files_->available() ? 35 : 0), 10);
+    int right = files_->arrange(width(), height());
+    if (deliverablesDialog_) {
+        const int pane = qMax(1, qMin(320, width() - 18));
+        right = pane + 9;
+        deliverablesDialog_->setGeometry(width() - right, 45, pane, qMax(1, height() - 83));
+    }
+    directory_->move(width() - directory_->width() - (width() <= 580 ? 7 : 11) - 70, 8);
     scopeSearch_->move(directory_->x() - scopeSearch_->width() - 4, 11);
     scopeSearch_->setVisible(files_->open() && canSearch());
     if (right && width() < 920 && open_) { setSidebar(false, false); return; }
-    const int panel = qBound(142, width() * 37 / 100, 224);
+    const bool narrow = width() <= 580;
+    const int gutter = narrow ? 7 : 11;
+    const int panel = qMin(qMax(width() - 112, 1), qBound(142, width() * 37 / 100, 224));
     const int occupied = qRound(panel * progress_);
-    sidebar_->setGeometry(9 + occupied - panel, 5, panel, qMax(1, height() - 13));
+    sidebar_->setGeometry(occupied - panel, 0, panel, qMax(1, height() - (narrow ? 37 : 34)));
+    sidebar_->setAttribute(Qt::WA_TransparentForMouseEvents, !open_);
     sidebar_->setVisible(occupied > 0);
-    toggle_->move(11 + qRound(progress_ * qMax(0, panel - 40)), 10);
+    toggle_->move(gutter + qRound(progress_ * qMax(0, panel - (narrow ? 40 : 42) - gutter)), 7);
+    const int inset = width() <= 760 ? 8 : 12;
+    usage_->setGeometry(inset, height() - 24, qMax(0, width() / 2 - 32 - inset), 24);
     toggle_->raise();
     updateGoalButton();
-    const int left = 14 + occupied;
-    const int available = qMax(1, width() - left - 14 - right);
+    const int margin = narrow ? 10 : 20;
+    const int left = occupied + qRound(margin + (12 - margin) * progress_);
+    const int available = qMax(1, width() - left - margin - right);
     const bool showColumn = !right || width() >= 655;
     column_->setVisible(!childPage_ && showColumn);
-    const int span = qMin(590, available);
-    column_->setGeometry(left + (available - span) / 2, 44, span, qMax(1, height() - 53));
+    const int span = qMin(qRound(590 - 50 * progress_), available);
+    // 只提供可见区域，窄窗口的绳结可避让侧板。工作中的流体始终使用整幅画布。
+    setProperty("PluginRuntimeStartPageReadingArea", QRect(occupied, 0, qMax(0, width() - occupied - right), height()));
+    controls_->arrange(span);
+    column_->setGeometry(left + (available - span) / 2, 43, span, qMax(1, height() - 77));
     if (childPage_) {
         childPage_->setGeometry(column_->geometry());
         childPage_->setVisible(showColumn);
     }
-    const auto title = route_.model.isEmpty() ? tr("选择模型") : route_.model;
-    const auto modeSpace = mode_->isHidden() ? 0 : mode_->width() + 5;
-    model_->setText(model_->fontMetrics().elidedText(title, Qt::ElideMiddle, qBound(20, span - 120 - modeSpace, 238)));
     updateAttachment();
 }
 
 void Workbench::setSidebar(bool open, bool animate)
 {
-    if (open && width() < 920) files_->hidePanel();
+    if (open && width() < 920) {
+        files_->hidePanel();
+        if (deliverablesDialog_) deliverablesDialog_->reject();
+    }
     slide_->stop();
     open_ = open;
     toggle_->setChecked(open);
@@ -430,8 +400,11 @@ void Workbench::setSidebar(bool open, bool animate)
         layoutContent();
         return;
     }
+    const QSignalBlocker block(slide_);
+    slide_->setDuration(qMax(1, qRound(380 * qAbs(target - progress_))));
     slide_->setStartValue(progress_);
     slide_->setEndValue(target);
+    slide_->setCurrentTime(0);
     slide_->start();
 }
 
@@ -457,6 +430,7 @@ void Workbench::refreshModel(bool saved)
     const auto read = models_.withService([this](ports::ModelSettingsPort& service) { route_ = service.current(); });
     if (!read.hasValue()) showError(QString::fromStdString(read.error().message));
     if (saved || revision != route_.revision) {
+        controls_->resetChoices();
         invalidateAutoCompaction();
         // Observe every saved revision now, even if the settings menu never opens.
         if (read.hasValue()) autoCompactionState(route_);
@@ -465,13 +439,12 @@ void Workbench::refreshModel(bool saved)
     if (readDraft_ && !readDraftValid()) invalidateReadArtifact();
     if (questions_->currentQuestion()) updateQuestions();
     updateRetries();
-    model_->setAccessibleName(tr("模型设置 %1").arg(route_.model));
-    model_->setToolTip(route_.model.isEmpty() ? tr("配置模型") : tr("模型设置 · %1").arg(route_.model));
     layoutContent();
 }
 
 void Workbench::bindModelCatalog(ModelCatalog source)
 {
+    controls_->resetChoices();
     modelCatalog_ = std::move(source);
     if (settings_) settings_->bindCatalog(modelCatalog_);
 }
@@ -603,6 +576,7 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
         if (turn.running) activeRun_ = turn.runId;
     if (summary_ && (previous != selected_ || !activeRun_.isEmpty() || archived_)) summary_->reject();
     turns_ = snapshot.turns;
+    usage_->display(turns_);
     if (!validExcerpt()) {
         clearAttachment();
         showError(tr("引用的原回答已变化，请重新选择。"));
@@ -715,12 +689,12 @@ void Workbench::updateActions()
     mode_->setEnabled(!submitting_ && !image_ && !readDraft_);
     mode_->setChecked(agent_);
     const auto label = !agent_ ? tr("直接问答") : !validMode ? tr("改为问答") : preset_.isEmpty() ? tr("Agent") : presetLabelText;
-    mode_->setText(mode_->fontMetrics().elidedText(label, Qt::ElideRight, 70).replace("&", "&&"));
-    mode_->setFixedWidth(mode_->fontMetrics().horizontalAdvance(mode_->text()) + 14);
+    controls_->updateMode(label);
     mode_->setToolTip(readDraft_ ? tr("原文节录仅支持直接问答") :
                       image_ ? tr("图片输入仅支持直接问答") : agent_ ? tr("%1 · 切换为直接问答").arg(label.toHtmlEscaped()) :
                       tr("切换为 Agent 模式"));
     mode_->setAccessibleName(mode_->toolTip());
+    controls_->arrange(column_->width());
     attachment_->setEnabled(!submitting_);
     questions_->setEnabled(questionPending_.isEmpty() && !submitting_);
     scopeSearch_->setVisible(files_->open() && canSearch());

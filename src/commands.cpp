@@ -3,6 +3,7 @@
 #include "files.hpp"
 #include "sidebar.hpp"
 
+#include <QMenu>
 #include <QPlainTextEdit>
 #include <QDialog>
 #include <QLabel>
@@ -26,6 +27,93 @@ QString commandName(const QString& id)
     return builtins.contains(skill.toLower()) || skill == "ask" || skill.toLower() == "plan-review" ? QString{} : skill;
 }
 } // namespace
+
+/** @brief 将可用的检索和资料入口放在首层，次级命令仍由原来的宿主动作处理。 */
+void Workbench::showActions(QPushButton* add)
+{
+    auto* menu = new QMenu(this);
+    menu->setObjectName("LoomAiActions");
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    menu->setMinimumWidth(218);
+    menu->setSeparatorsCollapsible(true);
+    auto* presets = new QMenu(tr("Agent 预设"), menu);
+    presets->setObjectName("LoomAiPresets");
+    if (agentAvailable_ && !presets_.isEmpty()) {
+        presets->addAction(tr("默认 Agent"), this, [this] { choosePreset({}); });
+        for (const auto& item : presets_) {
+            if (item.id == "plan-review" && !reviewAvailable_) continue;
+            const bool skill = ports::isWorkspaceSearchSkillPreset(item.id);
+            if (skill && searchToolGeneration().isEmpty()) continue;
+            auto* group = skill ? menu : presets;
+            auto* action = group->addAction(displayPreset(item).replace("&", "&&"), this, [this, id = item.id] {
+                choosePreset(id);
+            });
+            if (skill) {
+                action->setObjectName("LoomAiWorkspaceSearchSkill");
+                action->setToolTip(item.id);
+            }
+            action->setData(item.id);
+            action->setEnabled((item.id == "material-workflow" || textSkill(item.id) || (!file_ && !document_)) &&
+                               !image_ && !readDraft_ && (skill || !search_) && !submitting_ && !archived_);
+            action->setCheckable(true);
+            action->setChecked(preset_ == item.id);
+        }
+    }
+    if (canSearch()) {
+        auto* action = menu->addAction(tr("查找工作区内容"), this, &Workbench::prepareSearch);
+        action->setObjectName("LoomAiSearchWorkspace");
+    }
+    if (files_->available()) {
+        auto* browse = menu->addAction(tr("浏览工作区文件…"), this, [this] { files_->showPanel(); });
+        browse->setObjectName("LoomAiBrowseFiles");
+    }
+    if (acceptsAttachment()) {
+        menu->addAction(tr("添加文档…"), this, &Workbench::chooseDocument)->setObjectName("LoomAiAddDocument");
+        for (auto it = turns_.crbegin(); it != turns_.crend(); ++it) {
+            if (it->answer.isEmpty() || it->running || it->cancelled || !it->error.isEmpty() || it->question) continue;
+            menu->addAction(tr("引用最近回答…"), this, [this, run = it->runId] {
+                chooseExcerpt(run);
+            })->setObjectName("LoomAiAddExcerpt");
+            break;
+        }
+    }
+    if (route_.imageInputEnabled && !agent_) {
+        auto* attach = menu->addAction(tr("添加图片…"), this, &Workbench::chooseImage);
+        attach->setObjectName("LoomAiAddImage");
+        attach->setEnabled(!archived_ && !submitting_);
+    }
+    const bool empty = menu->isEmpty();
+    if (!empty) menu->addSeparator();
+    if (!presets->isEmpty()) menu->addMenu(presets);
+    auto* more = new QMenu(tr("更多命令…"), menu);
+    auto* sessions = empty ? menu : more;
+    sessions->addAction(tr("新建会话"), sidebar_, &Sidebar::createSession);
+    sessions->addAction(tr("搜索会话"), this, [this] { setSidebar(true, false); sidebar_->focusSearch(); });
+    menu->addMenu(more);
+    more->setObjectName("LoomAiMoreCommands");
+    more->setMinimumWidth(172);
+    addDetailActions(more);
+    more->addSeparator();
+    if (canOpenGoal()) {
+        more->addAction(tr("会话目标…"), this, &Workbench::openGoal)->setObjectName("LoomAiOpenGoal");
+    }
+    if (canOpenReminders()) {
+        more->addAction(tr("会话提醒…"), this, &Workbench::openReminders)->setObjectName("LoomAiReminders");
+    }
+    if (canOpenSchedules()) {
+        more->addAction(tr("定时工作流…"), this, [this] { openSchedules(); })->setObjectName("LoomAiSchedules");
+    }
+    if (canLaunchWorkflow()) {
+        more->addAction(tr("运行工作流…"), this, &Workbench::launchWorkflow)->setObjectName("LoomAiStartWorkflow");
+    }
+    if (summaryState_.available || !summaryState_.activeText.isEmpty()) {
+        auto* summary = more->addAction(tr("会话摘要…"), this, [this] { openSummary(); });
+        summary->setEnabled(!selected_.isEmpty() && activeRun_.isEmpty() && !archived_ && !submitting_);
+    }
+    more->addSeparator();
+    more->addAction(tr("模型设置…"), this, &Workbench::openSettings);
+    menu->popup(add->mapToGlobal(QPoint(0, -menu->sizeHint().height() - 4)));
+}
 
 void Workbench::installCompletions(QVBoxLayout* stack)
 {
