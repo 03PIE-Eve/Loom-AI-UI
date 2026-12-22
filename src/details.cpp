@@ -52,6 +52,9 @@ void Workbench::bindDetails(Details source)
     const auto bound = details_->withService([this](ports::SessionDetailsPort& provider) {
         detailsSubscription_ = provider.watch([view = QPointer<Workbench>(this)](const ports::SessionDetailsSnapshot& state) {
             if (!view || !view->details_) return;
+            auto& history = view->drafts_->historyId;
+            if (history && *history != state.historyId) view->clearHistoryDrafts();
+            history = state.historyId;
             if (view->detailState_.historyId != state.historyId) {
                 view->invalidateAutoCompaction();
                 view->closeMaterialPreview();

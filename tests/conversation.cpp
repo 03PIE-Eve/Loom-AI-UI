@@ -223,6 +223,7 @@ struct Scene {
     pr::ProviderHandle settings = services.stage<ModelSettingsPort>({modelSettingsKey}, models).value();
     pr::ProviderHandle history = services.stage<SessionPort>({sessionKey}, sessions).value();
     pr::ProviderHandle summary = services.stage<SessionSummaryPort>({sessionSummaryKey}, summaries).value();
+    std::shared_ptr<ComposerDrafts> drafts = std::make_shared<ComposerDrafts>();
     std::unique_ptr<Workbench> view;
 
     /** @brief 可在首个事件循环前检查视图的创建和卸载。 */
@@ -231,9 +232,15 @@ struct Scene {
         CHECK(settings.publish().hasValue());
         CHECK(history.publish().hasValue());
         CHECK(summary.publish().hasValue());
+        mount(settle);
+    }
+    /** @brief 仅销毁窗口，继续使用同一组服务和当前 Session 绑定。 */
+    void mount(bool settle = true)
+    {
+        view.reset();
         view = std::make_unique<Workbench>(services.find<SessionPort>({sessionKey}).value(),
             services.find<ModelSettingsPort>({modelSettingsKey}).value(),
-            services.find<SessionSummaryPort>({sessionSummaryKey}).value(), scheduler);
+            services.find<SessionSummaryPort>({sessionSummaryKey}).value(), scheduler, drafts);
         CHECK(view->connected());
         view->setProperty("PluginRuntimeReducedMotion", true);
         view->resize(920, 640);
@@ -469,6 +476,93 @@ void overviewLayout()
     CHECK(panels().isEmpty() && root->styleSheet() != transparentSheet);
     root->setProperty("PluginRuntimeReducedTransparency", false);
     CHECK(QTest::qWaitFor([&] { return panels().contains(box(composer).center()); }));
+}
+
+/** @brief 重挂既不提交草稿，也不把其他工作区或旧服务的输入交给新窗口。 */
+void remountDraft()
+{
+    Scene scene;
+    auto& port = *scene.sessions;
+    const auto select = [&](QString workspace, QString session) {
+        port.state.selectedWorkspaceId = workspace;
+        port.state.selectedId = session;
+        port.publish();
+    };
+    const QPointer<QPlainTextEdit> old = scene.editor();
+    old->setPlainText("第一行\n第二行 ");
+    const QPointer<QPushButton> send = scene.button("LoomAiSend");
+    CHECK(QMetaObject::invokeMethod(send, "click", Qt::QueuedConnection));
+    scene.mount();
+    CHECK(!old && !send && scene.editor()->toPlainText() == "第一行\n第二行 ");
+    select("ws", "A");
+    CHECK(scene.editor()->toPlainText().isEmpty());
+    scene.editor()->setPlainText("A 的问题");
+    select("other", "A");
+    CHECK(scene.editor()->toPlainText().isEmpty());
+    scene.editor()->setPlainText("另一个工作区");
+    scene.mount();
+    CHECK(scene.editor()->toPlainText() == "另一个工作区");
+    select("ws", "A");
+    CHECK(scene.editor()->toPlainText() == "A 的问题");
+    select({}, {});
+    CHECK(scene.editor()->toPlainText() == "第一行\n第二行 ");
+    scene.drafts = std::make_shared<ComposerDrafts>();
+    scene.mount();
+    CHECK(scene.editor()->toPlainText().isEmpty() && port.submissions.isEmpty());
+    select("ws", "A");
+    CHECK(scene.editor()->toPlainText().isEmpty());
+}
+
+/** @brief 先销毁页面再收到受理或拒绝回执，分别覆盖已重挂和窗口仍缺席的时点。 */
+void remountAdmission()
+{
+    for (bool accept : {false, true}) {
+        for (bool visible : {false, true}) {
+            Scene scene;
+            auto& port = *scene.sessions;
+            scene.editor()->setPlainText("等待受理");
+            scene.button("LoomAiSend")->click();
+            wait();
+            CHECK(port.submissions.size() == 1);
+            scene.view.reset();
+            if (visible) {
+                scene.mount();
+                CHECK(scene.editor()->isReadOnly() && !scene.button("LoomAiSend")->isEnabled());
+                scene.button("LoomAiSend")->click();
+            }
+            if (accept) port.acceptance.resolve();
+            else port.acceptance.reject(pr::makeError(pr::ErrorCode::InvalidArgument, "rejected"));
+            wait();
+            if (!visible) scene.mount();
+            CHECK(!scene.editor()->isReadOnly() && port.submissions.size() == 1);
+            CHECK(scene.editor()->toPlainText() == (accept ? "" : "等待受理"));
+            if (visible && !accept) CHECK(child<QLabel>(*scene.view, "LoomAiError")->text() == "rejected");
+            scene.mount();
+            CHECK(scene.editor()->toPlainText() == (accept ? "" : "等待受理"));
+        }
+    }
+    // 首次发送可以在回执前分配会话，此时已经选中另一条草稿。
+    Scene scene;
+    auto& port = *scene.sessions;
+    port.state.selectedId = "A";
+    port.publish();
+    scene.editor()->setPlainText("保留 A");
+    port.state.selectedId.clear();
+    port.publish();
+    scene.editor()->setPlainText("只结算新会话");
+    scene.button("LoomAiSend")->click();
+    wait();
+    CHECK(port.submissions.size() == 1);
+    scene.view.reset();
+    port.state.selectedId = "A";
+    port.publish();
+    scene.mount();
+    port.acceptance.resolve();
+    wait();
+    CHECK(scene.editor()->toPlainText() == "保留 A" && !scene.editor()->isReadOnly());
+    port.state.selectedId.clear();
+    port.publish();
+    CHECK(scene.editor()->toPlainText().isEmpty() && port.submissions.size() == 1);
 }
 
 void admission()
@@ -2319,6 +2413,16 @@ void documents()
     scene.button("LoomAiSend")->click();
     wait();
     CHECK(port.submissions.isEmpty());
+    // 挂回桌面仅恢复文字，旧文档与审批点击都不能转到新窗口。
+    const QPointer<QPushButton> oldApproval = scene.button("LoomAiApprove");
+    CHECK(QMetaObject::invokeMethod(oldApproval, "click", Qt::QueuedConnection));
+    scene.mount();
+    CHECK(!oldApproval && scene.editor()->toPlainText() == "总结");
+    CHECK(!scene.button("LoomAiRemoveAttachment")->isVisible() && port.submissions.isEmpty());
+    choose("文档内容");
+    scene.button("LoomAiSend")->click();
+    wait();
+    CHECK(port.submissions.isEmpty());
     scene.button("LoomAiApprove")->click();
     wait();
     CHECK(port.submissions.size() == 1);
@@ -2736,6 +2840,36 @@ struct DetailStub final : SessionDetailsPort {
         return pr::completedTask();
     }
 };
+
+/** @brief 无窗口期间历史库切换，即使工作区与会话标识相同也必须清除所有旧稿。 */
+void remountHistory()
+{
+    Scene scene;
+    auto details = std::make_shared<DetailStub>();
+    auto provider = scene.services.stage<SessionDetailsPort>({sessionDetailsKey}, details).value();
+    CHECK(provider.publish().hasValue());
+    const auto source = scene.services.find<SessionDetailsPort>({sessionDetailsKey}).value();
+    details->state.historyId = "first";
+    scene.view->bindDetails(source);
+    scene.editor()->setPlainText("无会话");
+    scene.sessions->state.selectedId = "A";
+    scene.sessions->publish();
+    scene.editor()->setPlainText("旧库 A");
+    scene.mount();
+    scene.view->bindDetails(source);
+    CHECK(scene.editor()->toPlainText() == "旧库 A");
+    scene.view.reset();
+    details->state.historyId = "second";
+    scene.mount();
+    scene.view->bindDetails(source);
+    CHECK(scene.editor()->toPlainText().isEmpty());
+    scene.sessions->state.selectedId.clear();
+    scene.sessions->publish();
+    CHECK(scene.editor()->toPlainText().isEmpty());
+    scene.view->bindDetails({});
+    (void)provider.retire();
+    (void)provider.release();
+}
 
 SessionTurn resultTurn(QString run, QString preset, QString answer)
 {
@@ -4594,7 +4728,8 @@ int main(int argc, char** argv)
             for (auto test : cases) test();
         };
         run("overview", {firstPanelLayout, interruptLabelMeasurement, overviewControls, quickModelSelection, overviewLayout});
-        run("start_conversation", {admission, activityScope, readingArea, navigation, settings, modelDiscovery});
+        run("start_conversation", {admission, remountDraft, remountAdmission, remountHistory,
+                                   activityScope, readingArea, navigation, settings, modelDiscovery});
         run("session_history", {catalog, summaries, persistence, detailViews, automaticTitles});
         run("materials", {browser, imageInput, documents});
         run("history_consent", {historyConsent});

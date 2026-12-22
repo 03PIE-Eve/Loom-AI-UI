@@ -16,25 +16,24 @@ namespace {
 using Connections = loom::chat::Connections;
 
 pr::Task<void> bindStart(const pr::Context& context, const loom::chat::Scheduler& scheduler,
-                         const std::shared_ptr<Connections>& bindings)
+                         const std::shared_ptr<Connections>& bindings, const loom::chat::Sessions& sessions,
+                         const std::shared_ptr<loom::chat::ComposerDrafts>& drafts)
 {
     const auto start = context.consume<ui::StartPageServiceV1>({ui::startPageServiceKey});
     const auto commands = context.consume<ui::CommandService>({"ui.commands"});
-    const auto session = context.consume<SessionPort>({sessionKey});
     const auto summary = context.consume<SessionSummaryPort>({sessionSummaryKey});
     const auto models = context.consume<ModelSettingsPort>({modelSettingsKey});
     if (!start.hasValue()) return pr::failedTask(start.error());
     if (!commands.hasValue()) return pr::failedTask(commands.error());
-    if (!session.hasValue()) return pr::failedTask(session.error());
     if (!summary.hasValue()) return pr::failedTask(summary.error());
     if (!models.hasValue()) return pr::failedTask(models.error());
 
     std::optional<pr::Result<std::shared_ptr<ui::StartPageHandleV1>>> page;
     const auto mounted = start.value().withService([&](ui::StartPageServiceV1& service) {
         page.emplace(service.add(context, {"conversation",
-            [sessions = session.value(), settings = models.value(), summaries = summary.value(), scheduler, bindings]()
+            [sessions, settings = models.value(), summaries = summary.value(), scheduler, bindings, drafts]()
                 -> std::unique_ptr<QWidget> {
-                auto view = std::make_unique<loom::chat::Workbench>(sessions, settings, summaries, scheduler);
+                auto view = std::make_unique<loom::chat::Workbench>(sessions, settings, summaries, scheduler, drafts);
                 if (!view->connected()) return {};
                 bindings->bind(view.get());
                 return view;
@@ -74,15 +73,21 @@ class UiInstance final : public QObject, public pr::module::IQtInstanceV1 {
 public:
     pr::Task<void> activate(pr::Context context) override
     {
-        // The child waits for all providers. Their retirement withdraws both UI effects together.
+        // 会话服务换代时撤回全部草稿。单独重挂桌面只重建开始页和命令。
         const auto bindings = std::make_shared<Connections>();
-        pr::Runtime connection([scheduler = std::make_shared<pr::qt::QtScheduler>(this), bindings](pr::Context child) {
-            return bindStart(child, scheduler, bindings);
-        }, {pr::ServiceRequirement::of<ui::StartPageServiceV1>({ui::startPageServiceKey}),
-            pr::ServiceRequirement::of<ui::CommandService>({"ui.commands"}),
-            pr::ServiceRequirement::of<SessionPort>({sessionKey}),
-            pr::ServiceRequirement::of<SessionSummaryPort>({sessionSummaryKey}),
-            pr::ServiceRequirement::of<ModelSettingsPort>({modelSettingsKey})});
+        pr::Runtime connection([scheduler = std::make_shared<pr::qt::QtScheduler>(this), bindings](pr::Context owner) {
+            const auto sessions = owner.consume<SessionPort>({sessionKey});
+            if (!sessions.hasValue()) return pr::failedTask(sessions.error());
+            pr::Runtime page([scheduler, bindings, source = sessions.value(),
+                              drafts = std::make_shared<loom::chat::ComposerDrafts>()](pr::Context child) {
+                return bindStart(child, scheduler, bindings, source, drafts);
+            }, {pr::ServiceRequirement::of<ui::StartPageServiceV1>({ui::startPageServiceKey}),
+                pr::ServiceRequirement::of<ui::CommandService>({"ui.commands"}),
+                pr::ServiceRequirement::of<SessionSummaryPort>({sessionSummaryKey}),
+                pr::ServiceRequirement::of<ModelSettingsPort>({modelSettingsKey})});
+            const auto mounted = owner.inject(page);
+            return mounted.hasValue() ? pr::completedTask() : pr::failedTask(mounted.error());
+        }, {pr::ServiceRequirement::of<SessionPort>({sessionKey})});
         const auto linked = context.inject(connection);
         if (!linked.hasValue()) return pr::failedTask(linked.error());
 
