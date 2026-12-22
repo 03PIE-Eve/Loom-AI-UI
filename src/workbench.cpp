@@ -71,10 +71,12 @@ private:
 };
 } // namespace
 
-Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Scheduler scheduler)
+Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Scheduler scheduler,
+                     std::shared_ptr<ComposerDrafts> drafts)
     : sessions_(std::move(sessions)), models_(std::move(models)), summaries_(std::move(summaries)),
-      scheduler_(std::move(scheduler))
+      scheduler_(std::move(scheduler)), drafts_(std::move(drafts)), submitting_(drafts_->submitting)
 {
+    drafts_->mounted = this;
     setObjectName("LoomAiStartConversation");
     setAccessibleName(tr("会话"));
     setAutoFillBackground(false);
@@ -192,6 +194,10 @@ Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Sche
 
 Workbench::~Workbench()
 {
+    if (drafts_->mounted == this) {
+        drafts_->mounted.clear();
+        if (revision_) saveDraft(draftKey());
+    }
     if (appearanceHost_) appearanceHost_->removeEventFilter(this);
     controls_->dismiss();
     closeResults();
@@ -493,19 +499,22 @@ void Workbench::command(ports::SessionCommand input)
     if (action == Action::OpenHistory) invalidateAutoCompaction();
     if (action != Action::Search) showError({});
     sessions_.invoke([input = std::move(input)](ports::SessionPort& port) { return port.command(input); })
-        .thenOn(scheduler_, [view = QPointer<Workbench>(this), action, id](const pr::Result<void>& result) {
+        .thenOn(scheduler_, [view = QPointer<Workbench>(this), book = std::weak_ptr(drafts_),
+                            history = drafts_->historyId, action, id](const pr::Result<void>& result) {
+            if (result.hasValue() && action == Action::OpenHistory) {
+                // 详情快照可能先到。已经换库时，不再清除新库中刚输入的内容。
+                if (auto drafts = book.lock(); drafts && (!history || drafts->historyId == history)) {
+                    if (drafts->mounted) drafts->mounted->clearHistoryDrafts();
+                    else drafts->saved.clear();
+                }
+                return;
+            }
             if (!view) return;
             if (!result.hasValue()) { view->showError(QString::fromStdString(result.error().message)); return; }
             if (action == Action::Select && view->selected_ == id) {
                 const auto query = view->sidebar_->query();
                 if (query.isEmpty()) view->editor_->setFocus();
                 else view->transcript_->findNext(query);
-            } else if (action == Action::OpenHistory) {
-                view->drafts_.clear();
-                view->sidebar_->resetCatalog();
-                view->questions_->clearDrafts();
-                view->editor_->clear();
-                view->clearAttachment();
             }
         });
 }
@@ -513,6 +522,7 @@ void Workbench::command(ports::SessionCommand input)
 void Workbench::render(const ports::SessionSnapshot& snapshot)
 {
     if (revision_ && snapshot.revision <= *revision_) return;
+    const bool initial = !revision_;
     revision_ = snapshot.revision;
     const auto previous = selected_;
     const bool wasArchived = archived_;
@@ -553,9 +563,9 @@ void Workbench::render(const ports::SessionSnapshot& snapshot)
         if (scheduleDialog_) scheduleDialog_->reject();
         if (!firstSkill) clearAttachment();
     }
-    if (key != draftKey()) {
-        drafts_.insert(key, {editor_->toPlainText(), std::move(mentions_)});
-        auto draft = drafts_.take(draftKey());
+    if (initial || scopeChanged) {
+        if (!initial) saveDraft(key);
+        auto draft = drafts_->saved.take(draftKey());
         editor_->setPlainText(draft.text);
         mentions_ = std::move(draft.mentions);
         highlightDirectories();
@@ -709,9 +719,22 @@ void Workbench::updateActions()
     updateStartPageActivity();
 }
 
-QString Workbench::draftKey() const
+/** @brief 草稿不持有控件、文件内容或发送许可。空输入无需保留。 */
+void Workbench::saveDraft(const ComposerDrafts::Key& key)
 {
-    return selected_.isEmpty() ? "new:" + workspace_ : "session:" + selected_;
+    const auto text = editor_->toPlainText();
+    if (text.isEmpty()) drafts_->saved.remove(key);
+    else drafts_->saved.insert(key, {text, std::move(mentions_)});
+}
+
+/** @brief 成功切换历史库后撤回旧目录中尚未发送的内容。 */
+void Workbench::clearHistoryDrafts()
+{
+    drafts_->saved.clear();
+    sidebar_->resetCatalog();
+    questions_->clearDrafts();
+    editor_->clear();
+    clearAttachment();
 }
 
 void Workbench::setAgent(bool enabled)
@@ -825,13 +848,23 @@ void Workbench::submit(ports::SubmitIntent intent, QString generation)
             return admission;
         });
     if (direct) updateActions();
-    task.thenOn(scheduler_, [view = QPointer<Workbench>(this), origin, read, skill, keepDraft, direct,
-                             reviewed = review.has_value()](const pr::Result<void>& result) {
+    task.thenOn(scheduler_, [view = QPointer<Workbench>(this), book = std::weak_ptr(drafts_), origin,
+                             read, skill, keepDraft, direct, reviewed = review.has_value()](const pr::Result<void>& result) {
+            const auto drafts = book.lock();
+            if (!drafts) return;
+            drafts->submitting.reset();
+            if (result.hasValue()) drafts->saved.remove(origin);
+            // 回执可以晚于重挂。新窗口只结算原草稿，不继承旧窗口的操作和授权。
+            const auto current = drafts->mounted;
+            if (current && current->draftKey() == origin) {
+                if (result.hasValue()) current->editor_->clear();
+                else if (!view) current->showError(QString::fromStdString(result.error().message));
+            }
+            if (current && current != view) current->updateActions();
             if (!view) return;
             const bool scoped = view->pendingScope_.has_value();
             view->pendingScope_.reset();
             view->directAdmission_.reset();
-            view->submitting_.reset();
             if (read && view->draftKey() == origin && view->readDraft_) view->clearAttachment();
             if (!result.hasValue()) {
                 if (direct && direct->stopping && result.error().code == pr::ErrorCode::OperationCancelled) {
@@ -843,11 +876,7 @@ void Workbench::submit(ports::SubmitIntent intent, QString generation)
             else {
                 if (reviewed) view->revokeFileReview();
                 if (skill && ports::isWorkspaceSearchSkillPreset(view->preset_)) view->setAgent(true);
-                view->drafts_.remove(origin);
-                if (view->draftKey() == origin) {
-                    view->editor_->clear();
-                    if (!keepDraft) view->clearAttachment();
-                }
+                if (!keepDraft && view->draftKey() == origin) view->clearAttachment();
             }
             view->updateActions();
         });

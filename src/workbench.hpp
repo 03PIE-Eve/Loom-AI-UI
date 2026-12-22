@@ -71,9 +71,23 @@ class ComposerMenu;
 class UserQuestionCard;
 class PlanReviewCard;
 
+class Workbench;
+
+/** @brief 每次绑定 Session 创建一份，桌面重建只交接输入和待受理的草稿键。 */
+struct ComposerDrafts {
+    using Key = QPair<QString, QString>;
+    struct Mention { int start; QString text; ports::DirectoryReference reference; };
+    struct Draft { QString text; QVector<Mention> mentions; };
+    QHash<Key, Draft> saved;
+    std::optional<Key> submitting;
+    std::optional<QString> historyId;
+    QPointer<Workbench> mounted;
+};
+
 class Workbench final : public QWidget {
 public:
-    Workbench(Sessions sessions, Models models, Summaries summaries, Scheduler scheduler);
+    Workbench(Sessions sessions, Models models, Summaries summaries, Scheduler scheduler,
+              std::shared_ptr<ComposerDrafts> drafts);
     ~Workbench() override;
     bool connected() const { return subscription_ && summarySubscription_; }
     Files* files() const { return files_.get(); }
@@ -125,7 +139,9 @@ private:
     void render(const ports::SessionSnapshot& snapshot);
     void showError(const QString& reason);
     void send();
-    QString draftKey() const;
+    ComposerDrafts::Key draftKey() const { return {workspace_, selected_}; }
+    void saveDraft(const ComposerDrafts::Key& key);
+    void clearHistoryDrafts();
     void submit(ports::SubmitIntent intent, QString generation = {});
     struct RetryPreview {
         ports::RetryOffer offer;
@@ -325,9 +341,9 @@ private:
     ports::ModelRoute route_;
     std::optional<quint64> revision_;
     QString selected_, workspace_, activeRun_;
-    struct Mention { int start; QString text; ports::DirectoryReference reference; };
-    struct Draft { QString text; QVector<Mention> mentions; };
-    QHash<QString, Draft> drafts_;
+    using Mention = ComposerDrafts::Mention;
+    std::shared_ptr<ComposerDrafts> drafts_;
+    std::optional<ComposerDrafts::Key>& submitting_;
     QVector<Mention> mentions_;
     DirectoryReferences directoryReferences_;
     std::optional<pr::CancellationSource> pendingScope_;
@@ -340,8 +356,6 @@ private:
     MaterialPreviews materialPreviews_;
     std::optional<ports::MaterialReference> materialSource_;
     QPointer<QDialog> materialDialog_;
-    // 提交回执可能晚于切换会话。用原草稿键标识提交归属。
-    std::optional<QString> submitting_;
     bool archived_ = false, stopping_ = false;
     bool agentAvailable_ = false, agent_ = false, searchAvailable_ = false;
     bool open_ = false;
