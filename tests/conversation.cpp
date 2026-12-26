@@ -28,6 +28,8 @@
 #include <QMenu>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSpinBox>
 #include <QSlider>
 #include <QTest>
@@ -476,6 +478,76 @@ void overviewLayout()
     CHECK(panels().isEmpty() && root->styleSheet() != transparentSheet);
     root->setProperty("PluginRuntimeReducedTransparency", false);
     CHECK(QTest::qWaitFor([&] { return panels().contains(box(composer).center()); }));
+}
+
+/** @brief 侧栏先占用留白，再平移会话列，空间不足时消息和输入框一起收窄。 */
+void conversationWidth()
+{
+    Scene scene;
+    auto* root = scene.view.get();
+    auto* composer = child<QFrame>(*root, "LoomAiComposerCard");
+    auto* sidebar = child<QFrame>(*root, "LoomAiSidebar");
+    auto* transcript = child<QScrollArea>(*root, "LoomAiTranscript");
+    const auto box = [root](QWidget* w) { return QRect(w->mapTo(root, QPoint()), w->size()); };
+    root->resize(1142, 728);
+    wait();
+    const auto original = box(composer);
+    CHECK(original.width() == 590 && original.left() == (root->width() - original.width()) / 2);
+    scene.button("LoomAiSessionsToggle")->click();
+    wait();
+    CHECK(sidebar->isVisible() && box(composer) == original);
+
+    auto& history = *scene.sessions;
+    history.state.selectedId = "S";
+    history.state.turns = {{"A", "短问题", "短回答"}};
+    history.publish();
+    wait();
+    const auto checkEdges = [&] {
+        const auto input = box(composer);
+        const auto log = box(transcript->widget());
+        CHECK(log.left() == input.left() && log.right() == input.right());
+        const auto viewport = box(transcript->viewport());
+        CHECK(viewport.left() == input.left() && viewport.right() >= input.right());
+        if (auto* bar = transcript->verticalScrollBar(); bar->isVisible()) {
+            CHECK(box(bar).left() > input.right() + 1);
+            CHECK(root->property("PluginRuntimeStartPageReadingArea").toRect().contains(box(bar)));
+        }
+        const auto rows = root->findChildren<QFrame*>("LoomAiMessage");
+        CHECK(!rows.isEmpty());
+        for (auto* row : rows) {
+            CHECK(box(row).left() == input.left() && box(row).right() == input.right());
+            CHECK(box(child<QFrame>(*row, "LoomAiPromptBubble")).right() == input.right());
+            CHECK(box(child<QFrame>(*row, "LoomAiReplyBubble")).left() == input.left());
+        }
+    };
+    CHECK(!transcript->verticalScrollBar()->isVisible());
+    checkEdges();
+    for (int i = 0; i < 8; ++i)
+        history.state.turns.append({QString::number(i), "追加问题", "追加回答"});
+    history.publish();
+    wait();
+    CHECK(transcript->verticalScrollBar()->isVisible() && box(composer) == original);
+    checkEdges();
+    const int left = box(sidebar).right() + 1 + 12;
+    const int limit = left + original.width() + 20;
+    for (const int width : {920, limit, limit - 1, 660, 440, 330}) {
+        root->resize(width, 530);
+        wait();
+        const auto input = box(composer);
+        CHECK(input.left() == box(sidebar).right() + 1 + 12);
+        CHECK(input.width() == qMin(original.width(), width - input.left() - (width <= 580 ? 10 : 20)));
+        checkEdges();
+    }
+    root->resize(1142, 728);
+    scene.button("LoomAiSessionsToggle")->click();
+    wait();
+    CHECK(!sidebar->isVisible() && box(composer) == original);
+    checkEdges();
+    history.state.turns.resize(1);
+    history.publish();
+    wait();
+    CHECK(!transcript->verticalScrollBar()->isVisible() && box(composer) == original);
+    checkEdges();
 }
 
 /** @brief 重挂既不提交草稿，也不把其他工作区或旧服务的输入交给新窗口。 */
@@ -1049,6 +1121,24 @@ void browser()
     toggle->click();
     wait();
     CHECK(browser->content->isVisible() && browser->scope.workspaceId == "project");
+    // 右侧文件面板已打开时，仍以原有会话位置为准。
+    auto* root = scene.view.get();
+    auto* composer = child<QFrame>(*root, "LoomAiComposerCard");
+    auto* sidebar = child<QFrame>(*root, "LoomAiSidebar");
+    const auto box = [root](QWidget* w) { return QRect(w->mapTo(root, QPoint()), w->size()); };
+    root->resize(1540, 640);
+    wait();
+    const auto baseline = box(composer);
+    scene.button("LoomAiSessionsToggle")->click();
+    wait();
+    CHECK(sidebar->isVisible() && box(composer) == baseline);
+    root->resize(1120, 640);
+    wait();
+    CHECK(box(sidebar).right() < box(composer).left() && box(composer).right() < box(browser->content).left());
+    root->resize(919, 640);
+    wait();
+    CHECK(!sidebar->isVisible() && browser->content->isVisible());
+    root->resize(920, 640);
     const auto old = browser->scope.revision;
     browser->callbacks.rootRequested(old, "D:/project");
     wait();
@@ -4727,7 +4817,8 @@ int main(int argc, char** argv)
             ran = true;
             for (auto test : cases) test();
         };
-        run("overview", {firstPanelLayout, interruptLabelMeasurement, overviewControls, quickModelSelection, overviewLayout});
+        run("overview", {firstPanelLayout, interruptLabelMeasurement, overviewControls, quickModelSelection,
+                         overviewLayout, conversationWidth});
         run("start_conversation", {admission, remountDraft, remountAdmission, remountHistory,
                                    activityScope, readingArea, navigation, settings, modelDiscovery});
         run("session_history", {catalog, summaries, persistence, detailViews, automaticTitles});

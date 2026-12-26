@@ -368,6 +368,7 @@ private:
     Sidebar* sidebar_ = nullptr;
     QPushButton* toggle_ = nullptr;
     QPushButton *mode_ = nullptr, *directory_ = nullptr, *scopeSearch_ = nullptr;
+    QWidget* conversation_ = nullptr;
     QWidget* column_ = nullptr;
     Transcript* transcript_ = nullptr;
     QFrame* composer_ = nullptr;

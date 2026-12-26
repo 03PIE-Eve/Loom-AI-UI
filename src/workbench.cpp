@@ -20,6 +20,7 @@
 #include <QLabel>
 #include <QMenu>
 #include <QPlainTextEdit>
+#include <QScrollBar>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QTimer>
@@ -84,18 +85,24 @@ Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Sche
     setProperty("PluginRuntimeStartPageOverview", true);
     glass_ = new GlassMap(this);
     usage_ = new UsageMeter(this);
-    column_ = new QWidget(this);
-    auto* column = new QVBoxLayout(column_);
-    column->setContentsMargins(0, 0, 0, 0);
-    column->setSpacing(9);
-    column->setSizeConstraint(QLayout::SetNoConstraint);
-    transcript_ = new Transcript(column_, *glass_, [this](QString session, QString run) {
+    conversation_ = new QWidget(this);
+    auto* stack = new QVBoxLayout(conversation_);
+    stack->setContentsMargins(0, 0, 0, 0);
+    stack->setSpacing(9);
+    stack->setSizeConstraint(QLayout::SetNoConstraint);
+    transcript_ = new Transcript(conversation_, *glass_, [this](QString session, QString run) {
         command({ports::SessionAction::Branch, session, run});
     }, [this](QString run, QString action, bool allow, bool retain) { decide(run, action, allow, retain); },
        [this](const QString& run) { openSearch(run); },
        [this](QString run, QString step, bool checked) { checkStep(run, step, checked); },
        [this](QString run, QString type) { openResource(run, type); });
-    column->addWidget(transcript_, 1);
+    stack->addWidget(transcript_, 1);
+    column_ = new QWidget(conversation_);
+    stack->addWidget(column_, 0, Qt::AlignLeft);
+    auto* column = new QVBoxLayout(column_);
+    column->setContentsMargins(0, 0, 0, 0);
+    column->setSpacing(9);
+    column->setSizeConstraint(QLayout::SetNoConstraint);
     error_ = new QLabel(column_);
     error_->setObjectName("LoomAiError");
     error_->setWordWrap(true);
@@ -120,6 +127,7 @@ Workbench::Workbench(Sessions sessions, Models models, Summaries summaries, Sche
     glass_->watch(questions_);
     buildComposer();
     column->addWidget(composer_);
+    conversation_->installEventFilter(this);
     column_->installEventFilter(this);
     composer_->installEventFilter(this);
     toggle_ = iconButton(this, "LoomAiSessionsToggle", tr("展开会话侧栏"), Glyph::Expand);
@@ -287,7 +295,7 @@ bool Workbench::eventFilter(QObject* watched, QEvent* event)
     if (watched == appearanceHost_ && type == QEvent::DynamicPropertyChange &&
         static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName() == "PluginRuntimeReducedTransparency")
         applyTheme();
-    if ((watched == composer_ || watched == column_) &&
+    if ((watched == composer_ || watched == column_ || watched == conversation_) &&
         (type == QEvent::Show || type == QEvent::Move || type == QEvent::Resize || type == QEvent::LayoutRequest) &&
         composer_->isVisible()) {
         // 输入框换行和附件也会挤压阅读区域，隐藏时保留上次实际显示的位置。
@@ -377,16 +385,22 @@ void Workbench::layoutContent()
     updateGoalButton();
     const int margin = narrow ? 10 : 20;
     const int left = occupied + qRound(margin + (12 - margin) * progress_);
-    const int available = qMax(1, width() - left - margin - right);
+    // 侧栏先占用居中列左侧的留白，碰到列边缘才平移，右侧余量用尽后才收窄。
+    const int lane = width() - right;
+    const int span = qBound(1, lane - left - margin, 590);
+    const QRect reading(qMax(left, (lane - span) / 2), 43, span, qMax(1, height() - 77));
     const bool showColumn = !right || width() >= 655;
-    column_->setVisible(!childPage_ && showColumn);
-    const int span = qMin(qRound(590 - 50 * progress_), available);
+    conversation_->setVisible(!childPage_ && showColumn);
     // 只提供可见区域，窄窗口的绳结可避让侧板。工作中的流体始终使用整幅画布。
-    setProperty("PluginRuntimeStartPageReadingArea", QRect(occupied, 0, qMax(0, width() - occupied - right), height()));
+    setProperty("PluginRuntimeStartPageReadingArea", QRect(occupied, 0, qMax(0, lane - occupied), height()));
     controls_->arrange(span);
-    column_->setGeometry(left + (available - span) / 2, 43, span, qMax(1, height() - 77));
+    // 滚动条使用列外的右边距，长对话和短对话始终与输入框两端对齐。
+    column_->setFixedWidth(span);
+    transcript_->widget()->setFixedWidth(span);
+    const int scrollSpace = qMin(margin - 1, transcript_->verticalScrollBar()->sizeHint().width() + 4);
+    conversation_->setGeometry(reading.adjusted(0, 0, scrollSpace, 0));
     if (childPage_) {
-        childPage_->setGeometry(column_->geometry());
+        childPage_->setGeometry(reading);
         childPage_->setVisible(showColumn);
     }
     updateAttachment();
