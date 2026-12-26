@@ -480,7 +480,7 @@ Transcript::Transcript(QWidget* owner, GlassMap& glass, std::function<void(QStri
     auto* log = new QWidget;
     log->setObjectName("LoomAiLog");
     layout_ = new QVBoxLayout(log);
-    layout_->setContentsMargins(5, 4, 5, 4);
+    layout_->setContentsMargins(0, 4, 0, 4);
     layout_->setSpacing(7);
     layout_->addStretch();
     setWidget(log);
