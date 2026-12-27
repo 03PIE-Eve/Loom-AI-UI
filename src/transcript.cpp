@@ -1,5 +1,8 @@
+/** @file transcript.cpp
+ * @brief 在同一会话列中管理消息、实时操作、资料与历史定位。
+ */
 #include "transcript.hpp"
-#include <loom_ai/platform_tools.hpp>
+#include "turn_activity.hpp"
 #include "presentation.hpp"
 #include "materials.hpp"
 #include "local_markdown_browser.hpp"
@@ -118,18 +121,13 @@ public:
     Text* text;
 };
 
-QLabel* caption(QWidget* owner, const QString& text)
-{
-    auto* title = new QLabel(text, owner);
-    title->setObjectName("LoomAiCaption");
-    title->setTextFormat(Qt::PlainText);
-    return title;
-}
 } // namespace
 
+/** @brief 每轮复用一组展示控件，订阅和执行权限仍属于会话服务。 */
 class Transcript::Turn final : public QFrame {
 public:
-    Turn(Transcript* log, const loom_ai::ports::SessionTurn& turn)
+    /** @brief 过程、审批和答复并列，折叠过程不会隐藏需用户操作的内容。 */
+    Turn(Transcript* log, const loom_ai::ports::SessionTurn& turn, bool archived)
         : QFrame(log->widget()), run(turn.runId)
     {
         setObjectName("LoomAiMessage");
@@ -140,16 +138,14 @@ public:
         prompt = question->text;
         prompt->setPlainText(turn.prompt);
         question->fit();
-        material = caption(this, {});
-        material->setWordWrap(true);
+        material = wrappingLabel(this, "LoomAiCaption");
         stack->addWidget(material);
         attached = new QVBoxLayout;
         stack->addLayout(attached);
         auto* header = new QHBoxLayout;
         header->setSpacing(3);
-        author = caption(this, {});
-        header->addWidget(author);
-        header->addStretch();
+        metadata = wrappingLabel(this, "LoomAiTurnMetadata");
+        header->addWidget(metadata, 1);
         report = iconButton(this, "LoomAiReport", tr("查看报告或导出 Markdown、PDF"), Glyph::Export);
         branch = iconButton(this, "LoomAiBranch", tr("从此处创建分支"), Glyph::Branch);
         copy = iconButton(this, "LoomAiCopy", tr("复制回答"), Glyph::Copy);
@@ -160,24 +156,11 @@ public:
         header->addWidget(branch);
         header->addWidget(copy);
 
-        activity = new QPushButton(this);
-        activity->setObjectName("LoomAiRunActivity");
-        activity->setProperty("inlineAction", true);
-        activity->setCheckable(true);
-        activity->setCursor(Qt::PointingHandCursor);
-        activity->setMaximumHeight(26);
-        stack->addWidget(activity, 0, Qt::AlignLeft);
-        log->glass_.watch(activity, GlassMap::Surface::Message);
-        events = caption(this, {});
-        events->setObjectName("LoomAiEvents");
-        events->setWordWrap(true);
-        events->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        stack->addWidget(events);
-        log->glass_.watch(events, GlassMap::Surface::Message);
-        connect(activity, &QPushButton::toggled, this, [this](bool open) {
-            events->setVisible(open);
-            activity->setText((open ? QStringLiteral("⌄  ") : QStringLiteral("›  ")) + activityLabel);
-            if (open) revealPanel(events);
+        activity = new TurnActivity(this, log->glass_);
+        stack->addWidget(activity);
+        connect(activity, &TurnActivity::expanded, log, [log](QWidget* source) {
+            const int margin = qMin(115, log->viewport()->height() / 3);
+            log->revealAfterLayout(source, margin, margin);
         });
         approval = new QFrame(this);
         approval->setObjectName("LoomAiToolApproval");
@@ -185,11 +168,7 @@ public:
         auto* request = new QVBoxLayout(approval);
         request->setContentsMargins(11, 9, 11, 9);
         request->setSpacing(7);
-        details = new QLabel(approval);
-        details->setObjectName("LoomAiToolSummary");
-        details->setWordWrap(true);
-        details->setTextFormat(Qt::PlainText);
-        details->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        details = wrappingLabel(approval, "LoomAiToolSummary");
         request->addWidget(details);
         retain = new QCheckBox(tr("仅在本地保留文件原文"), approval);
         retain->setObjectName("LoomAiRetainWorkspaceReadArtifact");
@@ -248,17 +227,10 @@ public:
         connect(resource, &QPushButton::clicked, this, [this, log] {
             log->resource_(run, resource->property("resourceType").toString());
         });
-        metadata = caption(this, {});
-        metadata->setObjectName("LoomAiTurnMetadata");
-        metadata->setWordWrap(true);
-        metadata->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        stack->addWidget(metadata);
         reviewArea = new QVBoxLayout;
         stack->addLayout(reviewArea);
-        status = caption(this, {});
-        status->setObjectName("LoomAiTurnStatus");
-        status->setWordWrap(true);
-        stack->addWidget(status);
+        error = wrappingLabel(this, "LoomAiTurnError");
+        stack->addWidget(error);
         retry = new QPushButton(tr("重试"), this);
         retry->setObjectName("LoomAiRetryTurn");
         retry->setProperty("runId", run);
@@ -273,7 +245,7 @@ public:
         });
         connect(copy, &QPushButton::clicked, this, [this] { QApplication::clipboard()->setText(raw); });
         connect(report, &QPushButton::clicked, this, [this] { showReport(this); });
-        refresh(turn);
+        refresh(turn, archived);
     }
 
     QDialog* showReport(QWidget* owner)
@@ -292,26 +264,19 @@ public:
         return preview;
     }
 
-    void refresh(const loom_ai::ports::SessionTurn& turn)
+    /** @brief 以最新快照刷新状态。审批只信任当前请求，计划步骤仍由清单负责。 */
+    void refresh(const loom_ai::ports::SessionTurn& turn, bool archived)
     {
         if (!std::equal(references.cbegin(), references.cend(), turn.references.cbegin(), turn.references.cend())) {
             references = turn.references;
             if (preview) preview->reject();
         }
-        author->setText(turn.agent ? tr("Agent") : tr("助手"));
         material->setText(tr("本轮资料 · %1").arg(turn.materialName));
         hasAttachment = !turn.materialName.isEmpty();
         material->setVisible(sources.isEmpty() && hasAttachment);
-        QStringList timeline;
-        QString platformStatus;
         QVector<loom_ai::ports::SessionEvent> steps;
         for (const auto& event : turn.events) {
-            if (event.text.isEmpty()) continue;
-            if (event.kind == "plan_step" && !event.id.isEmpty()) { steps.append(event); continue; }
-            if (turn.presetId == loom_ai::ports::platformPreset && event.kind == "progress") {
-                platformStatus = event.text;
-                timeline.append(platformStatus);
-            } else timeline.append(event.kind.isEmpty() ? event.text : event.kind + " · " + event.text);
+            if (event.kind == "plan_step" && !event.id.isEmpty() && !event.text.isEmpty()) steps.append(event);
         }
         if (!std::equal(steps.cbegin(), steps.cend(), planSteps.cbegin(), planSteps.cend(), [](const auto& a, const auto& b) {
                 return a.id == b.id && a.text == b.text && a.checked == b.checked;
@@ -321,15 +286,9 @@ public:
             checklist = planSteps.isEmpty() ? nullptr : new PlanChecklist(planSteps, planAction, this);
             if (checklist) plan->addWidget(checklist);
         }
-        if (checklist) checklist->setEnabled(!turn.running && !turn.cancelled && turn.error.isEmpty());
-        activityLabel = tr("执行过程（%1）").arg(timeline.size());
-        activity->setText((activity->isChecked() ? QStringLiteral("⌄  ") : QStringLiteral("›  ")) + activityLabel);
-        activity->setVisible(!timeline.isEmpty());
-        events->setVisible(!timeline.isEmpty() && activity->isChecked());
-        events->setText(timeline.join('\n'));
-        const auto next = hasLiveApproval(turn) ? turn.pendingActionId : QString{};
-        // A progress update can replace the request between press and release.
-        // Discard that gesture even if the previous request later reappears.
+        if (checklist) checklist->setEnabled(!archived && !turn.running && !turn.cancelled && turn.error.isEmpty());
+        const auto next = !archived && hasLiveApproval(turn) ? turn.pendingActionId : QString{};
+        // 按下和释放之间可能发生换单，即便原请求稍后再次出现也要丢弃旧手势。
         if (next != action || approvalSummary != turn.pendingActionSummary ||
             approvalModel != turn.model || approvalEndpoint != turn.endpoint) {
             pressedDecision = nullptr;
@@ -346,15 +305,17 @@ public:
         if (!turn.model.isEmpty() && !summary.contains(turn.model)) missing.append(turn.model);
         if (!turn.endpoint.isEmpty() && !summary.contains(turn.endpoint)) missing.append(turn.endpoint);
         if (!missing.isEmpty()) summary += "\n\n" + missing.join(" · ");
-        details->setText(tr("等待审批\n%1").arg(summary));
+        details->setText(summary);
+        activity->display(turn, !action.isEmpty(), archived);
         QStringList info;
+        if (!turn.answer.isEmpty()) info.append(turn.agent ? tr("Agent") : tr("助手"));
         if (!turn.model.isEmpty() && action.isEmpty()) info.append(turn.model);
         if (turn.inputTokens > 0 || turn.outputTokens > 0)
             info.append(tr("输入 %1 · 输出 %2 tokens").arg(turn.inputTokens).arg(turn.outputTokens));
         if (!references.isEmpty()) info.append(tr("引用资料 · %1").arg(references.join("、")));
         metadata->setText(info.join("  ·  "));
         metadata->setToolTip(turn.endpoint.toHtmlEscaped());
-        metadata->setVisible(!info.isEmpty());
+        metadata->setVisible(!info.isEmpty() && (!turn.running || !turn.answer.isEmpty()));
         const bool final = !turn.running && !turn.cancelled && turn.error.isEmpty() && !turn.question;
         search->setVisible(!turn.running && !turn.searchMetadata.isEmpty());
         if (turn.answer != raw || final != complete) {
@@ -365,16 +326,11 @@ public:
             response->fit();
         }
         response->setVisible(!raw.isEmpty() && !checklist);
-        author->setVisible(!raw.isEmpty());
         branch->setVisible(final && !raw.isEmpty());
         report->setVisible(final && !raw.isEmpty());
         copy->setVisible(!raw.isEmpty());
-        const auto message = turn.question ? tr("等待你的答复") :
-            turn.cancelled ? (turn.error.isEmpty() ? tr("已停止") : turn.error) :
-            turn.running && !platformStatus.isEmpty() ? platformStatus : turn.running ?
-            (raw.isEmpty() ? tr("正在等待回复…") : tr("正在生成…")) : turn.error;
-        status->setText(message);
-        status->setVisible(!message.isEmpty() && action.isEmpty());
+        error->setText(turn.error);
+        error->setVisible(!turn.error.isEmpty());
     }
 
     void showFileReview(Transcript* log, const QString& value)
@@ -388,11 +344,9 @@ public:
         if (value.isEmpty()) return;
         const auto text = workspaceReviewSummary(value);
         if (text.isEmpty()) return;
-        auto* summary = caption(this, text);
-        summary->setObjectName("LoomAiWorkspaceReviewSummary");
+        auto* summary = wrappingLabel(this, "LoomAiWorkspaceReviewSummary");
         summary->setProperty("runId", run);
-        summary->setWordWrap(true);
-        summary->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        summary->setText(text);
         reviewArea->addWidget(summary);
         auto* open = new QPushButton(tr("查看本轮文件变更"), this);
         open->setObjectName("LoomAiOpenWorkspaceReview");
@@ -454,10 +408,10 @@ public:
     bool complete = false;
     Text *prompt, *reply;
     Bubble* response;
-    QLabel *status, *material, *metadata, *events, *details, *author;
-    QPushButton *branch, *copy, *report, *activity, *search, *resource, *retry;
+    QLabel *error, *material, *metadata, *details;
+    TurnActivity* activity;
+    QPushButton *branch, *copy, *report, *search, *resource, *retry;
     QFrame* approval;
-    QString activityLabel;
     QStringList references;
     QPointer<Report> preview;
     QVBoxLayout* plan;
@@ -481,14 +435,12 @@ Transcript::Transcript(QWidget* owner, GlassMap& glass, std::function<void(QStri
     log->setObjectName("LoomAiLog");
     layout_ = new QVBoxLayout(log);
     layout_->setContentsMargins(0, 4, 0, 4);
-    layout_->setSpacing(7);
+    layout_->setSpacing(15);
     layout_->addStretch();
     setWidget(log);
     viewport()->setAutoFillBackground(false);
     log->setAutoFillBackground(false);
-    connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int position) {
-        following_ = position + 16 >= verticalScrollBar()->maximum();
-    });
+    connect(verticalScrollBar(), &QScrollBar::valueChanged, this, &Transcript::trackPosition);
     connect(verticalScrollBar(), &QScrollBar::rangeChanged, this, [this] {
         if (following_) restore(-1);
     });
@@ -553,6 +505,12 @@ QVBoxLayout* Transcript::planArea(const QString& run) const
     return nullptr;
 }
 
+void Transcript::trackPosition()
+{
+    const auto* bar = verticalScrollBar();
+    following_ = bar->value() + 16 >= bar->maximum();
+}
+
 void Transcript::restore(int position)
 {
     const auto revision = ++scrollRevision_;
@@ -560,13 +518,15 @@ void Transcript::restore(int position)
         if (revision != scrollRevision_) return;
         auto* bar = verticalScrollBar();
         bar->setValue(position < 0 ? bar->maximum() : position);
-        following_ = bar->value() + 16 >= bar->maximum();
+        trackPosition();
     });
 }
 
 void Transcript::display(const QString& id, const QVector<loom_ai::ports::SessionTurn>& turns, bool archived)
 {
     const bool changed = session_ != id;
+    // 短列表展开后没有滚动信号。以更新前的可滚动范围判断是否仍能看见全部消息。
+    if (!verticalScrollBar()->maximum()) following_ = true;
     if (changed) {
         if (directory_) directory_->reject();
         positions_[session_] = following_ ? -1 : verticalScrollBar()->value();
@@ -575,20 +535,14 @@ void Transcript::display(const QString& id, const QVector<loom_ai::ports::Sessio
     }
     int keep = 0;
     while (!changed && keep < turns.size() && keep < rows_.size() && rows_[keep]->run == turns[keep].runId) {
-        rows_[keep]->refresh(turns[keep]);
+        rows_[keep]->refresh(turns[keep], archived);
         ++keep;
     }
     while (rows_.size() > keep) delete rows_.takeLast();
     for (int i = keep; i < turns.size(); ++i) {
-        auto* row = new Turn(this, turns[i]);
+        auto* row = new Turn(this, turns[i], archived);
         rows_.append(row);
         layout_->insertWidget(i + 1, row);
-    }
-    if (archived) {
-        for (auto* row : rows_) {
-            row->approval->hide();
-            if (row->checklist) row->checklist->setEnabled(false);
-        }
     }
     if (changed) restore(positions_.value(id, -1));
     else if (following_) restore(-1);
@@ -620,6 +574,17 @@ void Transcript::findNext(const QString& query)
     }
 }
 
+void Transcript::revealAfterLayout(QWidget* target, int offset, int margin)
+{
+    // 手动阅读优先于等待执行的自动跟随。挂载新会话和展开步骤都可能异步重排。
+    following_ = false;
+    const auto revision = ++scrollRevision_;
+    QTimer::singleShot(0, this, [this, guard = QPointer<QWidget>(target), offset, margin, revision] {
+        if (scrollRevision_ != revision) return;
+        if (guard) ensureVisible(0, guard->mapTo(widget(), QPoint(0, offset)).y(), 0, margin);
+    });
+}
+
 bool Transcript::revealMessage(const QString& session, const QString& run, bool answer, const QString& query,
                                bool simplifyWhitespace)
 {
@@ -641,14 +606,7 @@ bool Transcript::revealMessage(const QString& session, const QString& run, bool 
             if (!query.isEmpty() && (simplifyWhitespace ? text->highlightHistory(query) : text->highlight(query)))
                 offset = text->cursorRect().top();
         }
-        // Selection can mount a completely new transcript. Supersede its queued
-        // scroll restore and let the document and checklist finish layout.
-        following_ = false;
-        const auto revision = ++scrollRevision_;
-        QTimer::singleShot(0, this, [this, guard = QPointer<QWidget>(target), offset, revision] {
-            if (guard && scrollRevision_ == revision)
-                ensureVisible(0, guard->mapTo(widget(), QPoint(0, offset)).y(), 0, 40);
-        });
+        revealAfterLayout(target, offset, 40);
         return true;
     }
     return false;

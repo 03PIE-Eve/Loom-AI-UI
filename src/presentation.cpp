@@ -1,3 +1,6 @@
+/** @file presentation.cpp
+ * @brief 会话视图的图标、主题样式和动效偏好。
+ */
 #include "presentation.hpp"
 #include <QApplication>
 #include <QGraphicsBlurEffect>
@@ -10,9 +13,44 @@
 #include <QPainterPath>
 #include <QPropertyAnimation>
 #include <QStyle>
+#include <QTextDocument>
 
 namespace loom::chat {
 namespace {
+/** @brief 在可选纯文本自身的文档上允许连续字符折行，选择和复制仍使用原文。 */
+class WrappingLabel final : public QLabel {
+public:
+    /** @brief 鼠标和键盘共用 QLabel 的原生选择与辅助功能。 */
+    WrappingLabel(QWidget* owner, const char* name) : QLabel(owner)
+    {
+        setObjectName(name);
+        setTextFormat(Qt::PlainText);
+        setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        setWordWrap(true);
+    }
+
+    /** @brief Qt 5.15 在首次排版或改变宽度后会恢复按词换行，先完成排版再测量。 */
+    int heightForWidth(int width) const override
+    {
+        const int height = QLabel::heightForWidth(width);
+        auto* doc = findChild<QTextDocument*>();
+        if (!doc) return height;
+        auto option = doc->defaultTextOption();
+        if (option.wrapMode() == QTextOption::WrapAtWordBoundaryOrAnywhere) return height;
+        option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        doc->setDefaultTextOption(option);
+        return QLabel::heightForWidth(width);
+    }
+
+    /** @brief 最终分配的宽度可能与布局试算不同，保持绘制与测量一致。 */
+    void resizeEvent(QResizeEvent* event) override
+    {
+        QLabel::resizeEvent(event);
+        heightForWidth(width());
+    }
+};
+
 class IconButton final : public QPushButton {
 public:
     using QPushButton::QPushButton;
@@ -168,6 +206,11 @@ void setGlyph(QPushButton* button, Glyph glyph, const QString& label)
     button->update();
 }
 
+QLabel* wrappingLabel(QWidget* owner, const char* name)
+{
+    return new WrappingLabel(owner, name);
+}
+
 QPushButton* iconButton(QWidget* parent, const char* id, const QString& label, Glyph glyph)
 {
     auto* button = new IconButton(parent);
@@ -294,9 +337,18 @@ QString sheet(bool dark, bool solid)
             background-color:%1; border:1px solid %2; border-radius:13px;
         }
         QFrame#LoomAiMessage { border:none; background:transparent; }
-        QLabel#LoomAiEvents, QLabel#LoomAiTurnMetadata, QLabel#LoomAiTurnStatus, QLabel#LoomAiCaption {
+        QLabel#LoomAiTurnMetadata, QLabel#LoomAiCaption {
             color:%6; font-size:11px;
         }
+        QFrame#LoomAiTurnActivity QPushButton {
+            background:transparent; border:1px solid transparent; border-radius:7px; padding:0px;
+        }
+        QFrame#LoomAiTurnActivity QPushButton[checkable="true"]:hover { background:%4; }
+        QFrame#LoomAiTurnActivity QPushButton[checkable="true"]:focus { border-color:%5; }
+        QFrame#LoomAiTurnActivity QLabel { background:transparent; border:none; color:%6; font-size:12px; }
+        QFrame#LoomAiTurnActivity QLabel#LoomAiTurnStatus { color:%3; font-size:13px; font-weight:600; }
+        QFrame#LoomAiTurnActivity QLabel#LoomAiStepTitle { color:%3; }
+        QLabel#LoomAiTurnError { color:%7; font-size:13px; padding:4px; }
         QPushButton[inlineAction="true"] {
             background:transparent; color:%3; border:1px solid transparent; border-radius:7px; padding:0px;
         }
@@ -348,7 +400,7 @@ QString sheet(bool dark, bool solid)
             border:none; background:transparent; color:%3; selection-background-color:%5;
         }
         QPlainTextEdit#LoomAiComposer { font-size:14px; }
-        QTextBrowser#LoomAiPrompt, QTextBrowser#LoomAiReply { font-size:13px; }
+        QTextBrowser#LoomAiPrompt, QTextBrowser#LoomAiReply { font-size:14px; }
         QLineEdit#LoomAiSessionQuery, QListWidget#LoomAiSessions { font-size:13px; }
         QLineEdit#LoomAiSessionQuery { padding:5px; border:1px solid %2; border-radius:6px; }
         QListWidget#LoomAiComposerMenu { border:1px solid %2; background:%8; color:%3; border-radius:6px; }
@@ -438,12 +490,7 @@ QString sheet(bool dark, bool solid)
         QFrame#LoomAiPromptBubble, QFrame#LoomAiReplyBubble {
             background:%3; border:1px solid %4; border-radius:8px;
         }
-        QPushButton#LoomAiRunActivity, QLabel#LoomAiEvents {
-            padding:3px 6px; border-radius:6px; background:%3;
-        }
-        QPushButton#LoomAiRunActivity:hover, QPushButton#LoomAiRunActivity:checked {
-            border-color:%4; background:%7;
-        }
+        QFrame#LoomAiTurnActivity { background:%3; border:1px solid %4; border-radius:8px; }
         QFrame[composerPopup="true"] { background:%5; border:1px solid %6; border-radius:14px; }
         QFrame#LoomAiVoicePanel { border-radius:9px; }
         QPushButton#LoomAiPolicy { background:%7; }

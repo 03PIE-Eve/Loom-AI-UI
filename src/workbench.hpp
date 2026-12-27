@@ -1,3 +1,6 @@
+/** @file workbench.hpp
+ * @brief 声明工作台的会话视图及桌面挂载期间的状态。
+ */
 #pragma once
 
 #include <loom_ai/compaction.hpp>
@@ -84,6 +87,7 @@ struct ComposerDrafts {
     QPointer<Workbench> mounted;
 };
 
+/** @brief 把会话端口快照呈现在桌面托管的抽屉中。 */
 class Workbench final : public QWidget {
 public:
     Workbench(Sessions sessions, Models models, Summaries summaries, Scheduler scheduler,
@@ -115,7 +119,6 @@ protected:
     void resizeEvent(QResizeEvent*) override;
     void showEvent(QShowEvent*) override;
     void hideEvent(QHideEvent*) override;
-    void changeEvent(QEvent*) override;
 
 private:
     friend class Files;
@@ -128,6 +131,9 @@ private:
     void installCompletions(QVBoxLayout* stack);
     void runCommand(const QString& action);
     bool runExactCommand(const QString& input);
+    /** @brief 仅在视图可见时监听承载页颜色与顶层窗口偏好。 */
+    void watchAppearance(bool visible);
+    /** @brief 从承载页读取主题，窗口只提供透明度偏好。 */
     void applyTheme();
     void layoutContent();
     void setSidebar(bool open, bool animate = true);
@@ -365,6 +371,7 @@ private:
     qreal progress_ = 0;
     std::optional<bool> dark_;
     QPointer<QWidget> appearanceHost_;
+    QPointer<QWidget> themeSurface_;
     Sidebar* sidebar_ = nullptr;
     QPushButton* toggle_ = nullptr;
     QPushButton *mode_ = nullptr, *directory_ = nullptr, *scopeSearch_ = nullptr;

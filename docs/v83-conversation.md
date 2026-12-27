@@ -11,6 +11,17 @@
 - 模型列表和设置沿用模型服务。强度调节与原型相同，只改变背景色散。会话内容、模型路由和推理参数不因视觉选项发生变化。
 - 优先使用已上报的 Token 数。只有估算时才显示近似标志，估计不能用于发起请求、授权或自动压缩。
 
+## 思考、动作与回答
+
+旧视图把事件种类和正文逐行拼接，审批申请、决定和工具结果会被计成三件事。平台进度另写在消息末尾，读者必须在两处找当前进展。参考 DeepSeek Harness 的 [思考行](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/client/ui-chat/src/client/chat/ReasoningRow.tsx)、[活动摘要](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/client/ui-chat/src/client/conversation-nodes/process-activity.ts)、[工具行](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/client/ui-tool/src/client/tool/components/ToolRow.tsx)和[结束状态](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/client/ui-chat/src/client/chat/TurnProcessNodeView.tsx)，分别展示当前阶段、按需展开的动作与始终可读的回答。
+
+- 会话端口提供运行标记、公开事件、审批、问题和回答。它没有推理正文或每步起止时间。首段文字前的「思考中」表示等待模型输出。解析回答中的标签会误折叠用户可见的文字，以窗口打开时间计算耗时会在重挂后失真。保留原始回答，使用真实进度与状态，不添加推理请求或计时数据。
+- 过程栏由每轮消息持有。它按动作标识配对申请、决定和工具结果，按步骤合并工作流进度，保留最新的平台进度。批准只代表授权。只有工具回执可以表明工具完成。计划勾选、待答问题和审批仍使用原控件与现有权限校验。历史事件不能恢复审批按钮。
+- 最新回执更新对应操作，即使它的申请排在列表前面。收起后优先提示异常和拒绝，其余动作按类别计数，最多展示两类。模型调用单独标出次序。每轮平台调用只有一个操作。联装时发现 50% 之后可能才记录 0%。按平台任务的单调进度契约，在当前快照里选取最高百分比的原文。结果回执优先于迟到的进度。换轮后重新计算，避免把旧数值带到新任务。
+- 会话颜色取自承载页面。仅依赖会话控件自己的调色板事件，会在嵌入式切换主题时漏掉页面换色。复用现有的外观监听，可见时跟踪承载页颜色与顶层窗口的透明度，隐藏和卸载时分开解除监听。切换主题不会重新挂载工具、清除选择或再次请求审批。
+- 展开过程和明细沿用消息定位逻辑。看得下全部内容时继续跟随新回复，上翻阅读时保持原位，回到底部恢复跟随。可选文本在连续路径、地址和文件名内部允许折行，选择和复制时保留原文。
+- 删除单块事件标签和独立的生成状态路径。同一轮的流式更新保留读者的展开选择。只在需要时创建明细，隐藏或结束时停止动效。切换会话后随旧消息释放。正文、复制、报告和历史定位不读取过程文字。
+
 ## 首次打开会话的布局
 
 Windows 普通账户下，0.14.2 使用 Ela 2.2.4 进入会话，关闭录屏后仍出现一次 106.85 毫秒的背景重绘间隔。首个窗口更新中，尚未显示的审批、模型、语音、侧栏和提问卡分别处理了约 43、9、5、9 和 20 毫秒的尺寸事件。[隔离测量](https://github.com/03PIE-Eve/Loom/actions/runs/50529899007)只记录事件时长，未发送模型请求。
@@ -50,4 +61,4 @@ Qt 5.15.2 获取输入框模糊效果的[源图像](https://github.com/qt/qtbase
 
 ## 回归入口
 
-按仓库预设构建后运行 `ctest --preset msvc-release --output-on-failure`。重点检查 `ui.overview`、`ui.start_conversation`、`ui.conversation_results` 和 `ui.workspace_review`，再跑完整集合。离屏测试使用本地会话、模型、目录与审批替身，覆盖取消、端点修订、授权回执、键盘选择、短气泡对齐和窄窗口避让。真实模型、驱动和跨屏检查分开记录。
+按仓库预设构建后运行 `ctest --preset msvc-release --output-on-failure`。重点检查 `ui.overview`、`ui.start_conversation`、`ui.activity`、`ui.conversation_results` 和 `ui.workspace_review`，再跑完整集合。离屏测试使用本地会话、模型、目录与审批替身，覆盖取消、端点修订、授权回执、键盘选择、短气泡对齐和窄窗口避让。真实模型、驱动和跨屏检查分开记录。
