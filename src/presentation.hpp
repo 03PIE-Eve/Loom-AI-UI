@@ -1,8 +1,15 @@
+/** @file presentation.hpp
+ * @brief 定义会话视图共用的原生展示控件。
+ */
 #pragma once
 #include <QPushButton>
 #include <QDialog>
 
+class QLabel;
+
 namespace loom::chat {
+/** @brief 显示可选择的纯文本。窄窗内完整折行文件名、模型名与服务地址。 */
+QLabel* wrappingLabel(QWidget* owner, const char* name);
 enum class Glyph { Expand, Collapse, Send, Stop, Add, New, Search, Settings, More, Copy, Branch, Folder, Export, Report, Mic, Reset, Close };
 QPushButton* iconButton(QWidget* parent, const char* id, const QString& label, Glyph glyph);
 void setGlyph(QPushButton* button, Glyph glyph, const QString& label);

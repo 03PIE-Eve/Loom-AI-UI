@@ -739,6 +739,348 @@ void readingArea()
     CHECK(bottom() < multiline);
 }
 
+/** @brief 流式回答、审批和工具事件共享同一轮，折叠只影响公开步骤。 */
+void activityFlow(bool capture)
+{
+    Scene scene;
+    auto& port = *scene.sessions;
+    scene.view->setAutoFillBackground(true);
+    scene.view->resize(900, 650);
+    port.state.sessions = {{"A", "发布前检查"}};
+    port.state.selectedId = "A";
+    port.state.agentAvailable = true;
+    SessionTurn turn{"R", "看一下发布清单，告诉我还有哪些工作需要确认。", {}, {}, true};
+    turn.agent = true;
+    turn.model = "qwen35-4b";
+    turn.endpoint = "http://127.0.0.1:8000/v1/chat/completions";
+    turn.presetId = "materials";
+    turn.events = {{"agent.preset", "agent_preset", "materials"}};
+    auto display = [&](const QString& name = {}) {
+        port.state.turns = {turn};
+        port.publish();
+        wait();
+        if (capture && !name.isEmpty()) CHECK(scene.view->grab().save(name + ".png"));
+    };
+    auto status = [&] { return child<QLabel>(*scene.view, "LoomAiTurnStatus")->text(); };
+    auto steps = [&] { return scene.view->findChildren<QPushButton*>("LoomAiActivityStep"); };
+    display("thinking");
+    auto* header = scene.button("LoomAiRunActivity");
+    auto* reply = child<QTextBrowser>(*scene.view, "LoomAiReply");
+    CHECK(status() == "思考中" && !header->isCheckable() && !reply->isVisible());
+    CHECK(header->focusPolicy() == Qt::NoFocus && steps().isEmpty());
+
+    const QString summary = "发布清单.md\n仅本轮读取，发送到当前模型。";
+    turn.events.append({"agent.model.1", "progress", "正在调用模型"});
+    turn.events.append({"tool/read", "approval_requested", summary});
+    turn.pendingActionId = "tool/read";
+    turn.pendingActionSummary = summary;
+    display("approval");
+    CHECK(status() == "等待审批" && header->isCheckable() && !header->isChecked());
+    CHECK(scene.button("LoomAiAllowTool")->isVisible() && steps().isEmpty());
+    QTest::keyClick(header, Qt::Key_Space);
+    wait();
+    CHECK(steps().size() == 2 && scene.button("LoomAiAllowTool")->isVisible());
+    auto* tool = steps().last();
+    tool->click();
+    CHECK(tool->isChecked() && port.decisions == 0);
+    turn.pendingActionId.clear();
+    turn.pendingActionSummary.clear();
+    turn.events.append({"session.decision/tool/read", "decision_allowed", summary});
+    display("allowed");
+    CHECK(steps().size() == 2 && tool->isChecked() && tool->accessibleName().contains("已批准"));
+    CHECK(!scene.button("LoomAiAllowTool")->isVisible() && !tool->accessibleName().contains("已完成"));
+
+    turn.events.append({"tool/read/completed", "tool_completed", "read_material · completed"});
+    turn.events.append({"agent.model.2", "progress", "正在调用模型"});
+    display();
+    CHECK(status() == "思考中" && steps().size() == 3 && steps().at(1) == tool && tool->isChecked());
+    CHECK(tool->accessibleName().contains("读取资料") && tool->accessibleName().contains("已完成"));
+    turn.answer = "清单里还有两项待确认。";
+    display("streaming");
+    CHECK(status() == "正在生成" && reply->isVisible() && reply->toPlainText() == turn.answer);
+    turn.answer += "\n\n1. 在副屏复核拖动和缩放。\n2. 完成长时间运行测试，保存内存记录。";
+    turn.inputTokens = 328;
+    turn.outputTokens = 47;
+    turn.running = false;
+    display("expanded");
+    CHECK(header->isChecked() && tool->isChecked() && scene.button("LoomAiReport")->isVisible());
+    CHECK(!reply->toPlainText().contains("读取资料") && !reply->toPlainText().contains("agent.model"));
+    header->click();
+    display("settled");
+    CHECK(steps().isEmpty() && header->accessibleName().contains("3 步"));
+    CHECK(reply->isVisible() && reply->toPlainText().contains("副屏") && !header->isChecked());
+    scene.view->resize(360, 560);
+    header->click();
+    display("activity-narrow");
+    CHECK(steps().size() == 3 && header->width() <= child<QFrame>(*scene.view, "LoomAiComposerCard")->width());
+    port.state.selectedId = "B";
+    port.state.sessions.append({"B", "新的会话"});
+    display();
+    CHECK(!scene.button("LoomAiRunActivity")->isChecked() && steps().isEmpty());
+}
+
+/** @brief 检查两类审批回执、归档、真实进度、异常退出与界面文字边界。 */
+void activityStates()
+{
+    Scene scene;
+    auto& port = *scene.sessions;
+    port.state.selectedId = "A";
+    port.state.sessions = {{"A", "会话"}};
+    SessionTurn turn{"R", "导出结果", {}, {}, true};
+    turn.agent = true;
+    turn.presetId = "platform";
+    auto display = [&] {
+        port.state.turns = {turn};
+        port.publish();
+        wait();
+    };
+    turn.events = {{"platform.awaiting", "progress", "等待批准 · 导出"}, {"platform.25", "progress", "导出 · 25%"}};
+    display();
+    auto* header = scene.button("LoomAiRunActivity");
+    auto* label = child<QLabel>(*scene.view, "LoomAiTurnStatus");
+    header->click();
+    turn.events.append({"platform.50", "progress", "导出 · 50%"});
+    display();
+    CHECK(label->isVisible() && label->text() == "导出 · 50%");
+    CHECK(scene.view->findChildren<QPushButton*>("LoomAiActivityStep").size() == 1);
+    CHECK(header->isChecked() && !header->accessibleName().contains("25%"));
+    // 联装的导出历史里出现过 50% 之后才写入的 0%。
+    turn.events.append({"platform.0", "progress", "导出 · 0%"});
+    display();
+    CHECK(label->text() == "导出 · 50%");
+    CHECK(scene.button("LoomAiActivityStep")->accessibleName().contains("50%"));
+    turn.events.append({"agent.model.1", "progress", "正在调用模型"});
+    display();
+    CHECK(label->text() == "思考中" && header->accessibleName().contains("2 步"));
+    turn.events.append({"platform.75", "progress", "导出 · 75%"});
+    display();
+    CHECK(label->text() == "导出 · 75%" && header->accessibleName().contains("2 步"));
+    turn.events.append({"platform.completed", "progress", "业务已完成，结果已获准发送"});
+    turn.events.append({"platform.100", "progress", "导出 · 100%"});
+    turn.answer = "导出";
+    display();
+    CHECK(label->text() == "正在生成");
+    turn.answer.clear();
+    turn.running = false;
+    turn.events = {{"platform.withheld", "progress", "业务已完成，结果未发送给模型"}};
+    display();
+    CHECK(header->accessibleName().contains("结果未发送给模型"));
+    turn.events = {{"platform.unknown", "progress", "业务结果待核实，请勿重复执行"}};
+    display();
+    CHECK(header->accessibleName().contains("请勿重复执行"));
+    turn.running = true;
+    turn.presetId = "workspace-search";
+    turn.events = {{"query", "approval_requested", "查找 <script>"},
+                   {"llm.decision/query", "decision_denied", "查找 <script>"},
+                   {"query/denied", "tool_denied", "search_workspace_text · denied"}};
+    display();
+    auto* tool = scene.button("LoomAiActivityStep");
+    CHECK(header->accessibleName().contains("1 步") && tool->accessibleName().contains("已拒绝"));
+    tool->click();
+    wait();
+    auto* detail = child<QLabel>(*scene.view, "LoomAiActionDetail");
+    CHECK(detail->textFormat() == Qt::PlainText && detail->text().contains("<script>"));
+    CHECK(!scene.button("LoomAiAllowTool")->isVisible() && port.decisions == 0);
+    turn.running = false;
+    display();
+    CHECK(header->accessibleName().contains("已拒绝"));
+    turn.events = {{"a/failed", "tool_failed", "read_material · failed"}};
+    turn.answer = "未能读取文件。";
+    turn.running = false;
+    display();
+    CHECK(label->text().contains("失败") && !tool->isChecked());
+    turn.error = "连接已断开";
+    display();
+    CHECK(label->text() == "运行失败" && child<QLabel>(*scene.view, "LoomAiTurnError")->isVisible());
+    CHECK(!scene.button("LoomAiReport")->isVisible());
+    turn.cancelled = true;
+    turn.error.clear();
+    display();
+    CHECK(label->text() == "已停止" && child<QTextBrowser>(*scene.view, "LoomAiReply")->isVisible());
+    turn.events.clear();
+    turn.cancelled = false;
+    turn.answer = "示例中的 `<think>` 和 `tool_completed` 均为正文。";
+    display();
+    CHECK(!header->isVisible());
+    const auto answer = child<QTextBrowser>(*scene.view, "LoomAiReply")->toPlainText();
+    CHECK(answer.contains("<think>") && answer.contains("tool_completed"));
+    turn.running = true;
+    turn.pendingActionId = "stale";
+    turn.pendingActionSummary = "过期请求";
+    port.state.sessions.first().archived = true;
+    display();
+    CHECK(!scene.button("LoomAiAllowTool")->isVisible() && !header->isVisible());
+    port.state.sessions.first().archived = false;
+    turn = SessionTurn{"R2", "重新导出", {}, {}, true};
+    turn.presetId = "platform";
+    turn.events = {{"platform.0", "progress", "重新导出 · 0%"}};
+    display();
+    CHECK(child<QLabel>(*scene.view, "LoomAiTurnStatus")->text() == "重新导出 · 0%");
+}
+
+/** @brief 展开较长的工具历史时保留展开入口，阅读期间新文本不能把视口抢回底部。 */
+void activityReading()
+{
+    Scene scene;
+    scene.view->resize(460, 480);
+    auto& port = *scene.sessions;
+    port.state.selectedId = "A";
+    port.state.sessions = {{"A", "会话"}};
+    SessionTurn turn{"A1", "整理文件", {}, {}, true};
+    turn.agent = true;
+    turn.events = {{"workflow.read.started", "progress", "读取所选资料 · 开始"},
+                   {"workflow.read.completed", "progress", "读取所选资料 · 完成"}};
+    for (int i = 0; i < 22; ++i)
+        turn.events.append({QString::number(i), "progress", QStringLiteral("核对文件 %1").arg(i)});
+    port.state.turns = {turn};
+    port.publish();
+    wait();
+    auto* header = scene.button("LoomAiRunActivity");
+    auto* log = child<QScrollArea>(*scene.view, "LoomAiTranscript");
+    auto* bar = log->verticalScrollBar();
+    CHECK(header->accessibleName().contains("23 步"));
+    header->click();
+    wait();
+    const auto top = header->mapTo(log->viewport(), QPoint()).y();
+    CHECK(bar->maximum() > 0 && top >= 0 && top + header->height() <= log->viewport()->height());
+    bar->setValue(bar->maximum() / 2);
+    const auto y = bar->value();
+    port.state.turns.first().answer = QStringLiteral("本轮核对结果\n").repeated(45);
+    port.publish();
+    wait();
+    CHECK(bar->value() == y && header->isChecked());
+    bar->setValue(bar->maximum());
+    port.state.turns.first().answer += QStringLiteral("\n更多结果").repeated(12);
+    port.publish();
+    wait();
+    CHECK(bar->value() == bar->maximum());
+    port.state.turns.first().events.clear();
+    port.publish();
+    wait();
+    CHECK(!header->isChecked() && !header->isCheckable());
+    CHECK(scene.view->findChildren<QPushButton*>("LoomAiActivityStep").isEmpty());
+}
+
+/** @brief 审批和只读回执必须能完整核对、选择及复制无断点的路径与地址。 */
+void activityWrapping()
+{
+    Scene scene;
+    scene.view->resize(360, 560);
+    auto& port = *scene.sessions;
+    port.state.selectedId = "A";
+    port.state.sessions = {{"A", "会话"}};
+    SessionTurn turn{"R", "读取资料", {}, {}, true};
+    turn.agent = true;
+    turn.pendingActionId = "read";
+    turn.model = "local-" + QString(53, '7');
+    turn.endpoint = "https://example.org/" + QString(100, 'a') + "/v1/chat/completions";
+    const QString file = QString(90, 'b') + ".md";
+    turn.pendingActionSummary = file;
+    turn.events = {{"read", "approval_requested", file}};
+    auto publish = [&] {
+        port.state.turns = {turn};
+        port.publish();
+        wait();
+    };
+    auto verify = [&](const char* id, const QString& text) {
+        auto* label = child<QLabel>(*scene.view, id);
+        CHECK(label->isVisible() && label->text().contains(text));
+        CHECK(label->width() <= child<QFrame>(*scene.view, "LoomAiComposerCard")->width());
+        const auto width = label->contentsRect().width();
+        const int lines = (label->fontMetrics().horizontalAdvance(text) + width - 1) / width;
+        CHECK(lines > 1 && label->contentsRect().height() >= lines * label->fontMetrics().height());
+        label->setSelection(label->text().indexOf(text), text.size());
+        CHECK(label->selectedText() == text);
+    };
+    SessionTurn first{"start", "打开资料", {}, {}, true};
+    first.events = {{"agent.model.1", "progress", "正在调用模型"}};
+    port.state.turns = {first};
+    port.publish();
+    wait();
+    scene.button("LoomAiRunActivity")->click();
+    wait();
+    auto* log = child<QScrollArea>(*scene.view, "LoomAiTranscript");
+    CHECK(log->verticalScrollBar()->maximum() == 0);
+    publish();
+    CHECK(log->verticalScrollBar()->value() == log->verticalScrollBar()->maximum());
+    verify("LoomAiToolSummary", turn.endpoint);
+    verify("LoomAiToolSummary", file);
+    CHECK(scene.button("LoomAiAllowTool")->isVisible() && port.decisions == 0);
+    turn.pendingActionId.clear();
+    turn.pendingActionSummary.clear();
+    turn.events.append({"llm.decision/read", "decision_allowed", file});
+    turn.events.append({"read/completed", "tool_completed", "read_material · completed"});
+    turn.answer = "已核对";
+    turn.running = false;
+    publish();
+    scene.button("LoomAiRunActivity")->click();
+    wait();
+    scene.button("LoomAiActivityStep")->click();
+    wait();
+    verify("LoomAiActionDetail", file);
+    verify("LoomAiTurnMetadata", turn.model);
+    scene.view->resize(960, 660);
+    wait();
+    scene.view->resize(360, 560);
+    wait();
+    verify("LoomAiActionDetail", file);
+    CHECK(child<QLabel>(*scene.view, "LoomAiActionDetail")->text().contains("已批准"));
+    turn.events.last().text = QString(94, 'x') + " · completed";
+    scene.button("LoomAiActivityStep")->click();
+    publish();
+    auto* line = scene.button("LoomAiActivityStep");
+    auto* badge = child<QLabel>(*line, "LoomAiActivityBadge");
+    CHECK(line->width() <= log->viewport()->width());
+    CHECK(badge->text() == "已完成" && badge->geometry().right() < line->width());
+    CHECK(port.decisions == 0);
+}
+
+/** @brief 切换宿主主题时同步更新可见步骤与审批卡，保留阅读状态和审批权限。 */
+void activityTheme()
+{
+    QWidget window;
+    QWidget page(&window);
+    Scene scene;
+    auto* root = scene.view.get();
+    window.resize(850, 620);
+    page.resize(window.size());
+    root->setParent(&page);
+    root->resize(page.size());
+    window.setProperty("PluginRuntimeReducedTransparency", true);
+    window.show();
+    root->show();
+    auto& port = *scene.sessions;
+    port.state.selectedId = "A";
+    port.state.sessions = {{"A", "会话"}};
+    SessionTurn turn{"R", "查看清单", {}, {}, true};
+    turn.agent = true;
+    turn.pendingActionId = "read";
+    turn.pendingActionSummary = "读取会议记录";
+    turn.events = {{"read", "approval_requested", turn.pendingActionSummary}};
+    port.state.turns = {turn};
+    port.publish();
+    wait();
+    auto* header = scene.button("LoomAiRunActivity");
+    header->click();
+    auto* title = child<QLabel>(*root, "LoomAiTurnStatus");
+    for (const bool dark : {false, true, false}) {
+        auto palette = window.palette();
+        palette.setColor(QPalette::Window, dark ? QColor("#1d1f23") : QColor("#f2f3f5"));
+        palette.setColor(QPalette::WindowText, dark ? Qt::white : Qt::black);
+        window.setPalette(palette);
+        wait();
+        CHECK(root->property("loomAiDark").toBool() == dark);
+        CHECK((title->palette().color(QPalette::WindowText).lightness() > 128) == dark);
+        CHECK(header->isChecked() && scene.button("LoomAiAllowTool")->isVisible() && port.decisions == 0);
+    }
+}
+
+/** @brief 不保存截图的常规回归入口。 */
+void activityUpdates()
+{
+    activityFlow(false);
+}
+
 void activityScope()
 {
     Scene scene;
@@ -1313,7 +1655,7 @@ void enhanced()
     port.acceptance.resolve();
     wait();
     scene.button("LoomAiRunActivity")->click();
-    CHECK(child<QLabel>(*scene.view, "LoomAiEvents")->text().contains("已选择资料"));
+    CHECK(scene.button("LoomAiActivityStep")->accessibleName().contains("已选择资料"));
     CHECK(child<QLabel>(*scene.view, "LoomAiToolSummary")->text().contains("读取 test.txt"));
     CHECK(child<QLabel>(*scene.view, "LoomAiToolSummary")->text().count(run.endpoint) == 1);
     CHECK(child<QLabel>(*scene.view, "LoomAiToolSummary")->text().count(run.model) == 1);
@@ -2862,6 +3204,9 @@ void presets()
     wait();
     CHECK(!editor->isVisible());
     CHECK(scene.activity() == "approval");
+    const auto stages = scene.view->findChildren<QPushButton*>("LoomAiRunActivity");
+    CHECK(stages.size() == 2 && !stages.first()->isVisible());
+    CHECK(stages.last()->isVisible() && stages.last()->accessibleName().contains("等待你的答复"));
     child<QPlainTextEdit>(*scene.view, "LoomAiQuestionCustomText")->setPlainText("中文");
     scene.button("LoomAiQuestionNext")->click();
     scene.button("LoomAiQuestionSkip")->click();
@@ -4757,6 +5102,7 @@ void preview()
     palette.setColor(QPalette::Button, QColor("#28292a"));
     palette.setColor(QPalette::ButtonText, QColor("#f1f1f1"));
     QApplication::setPalette(palette);
+    activityFlow(true);
     Scene scene;
     auto& port = *scene.sessions;
     scene.view->setAutoFillBackground(true);
@@ -4821,6 +5167,7 @@ int main(int argc, char** argv)
                          overviewLayout, conversationWidth});
         run("start_conversation", {admission, remountDraft, remountAdmission, remountHistory,
                                    activityScope, readingArea, navigation, settings, modelDiscovery});
+        run("activity", {activityUpdates, activityStates, activityReading, activityWrapping, activityTheme});
         run("session_history", {catalog, summaries, persistence, detailViews, automaticTitles});
         run("materials", {browser, imageInput, documents});
         run("history_consent", {historyConsent});

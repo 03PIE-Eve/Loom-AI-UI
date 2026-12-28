@@ -1,3 +1,6 @@
+/** @file workbench.cpp
+ * @brief 连接会话、工具、输入框与工作台页面的生命周期。
+ */
 #include "workbench.hpp"
 #include "files.hpp"
 #include "composer_menu.hpp"
@@ -206,7 +209,7 @@ Workbench::~Workbench()
         drafts_->mounted.clear();
         if (revision_) saveDraft(draftKey());
     }
-    if (appearanceHost_) appearanceHost_->removeEventFilter(this);
+    watchAppearance(false);
     controls_->dismiss();
     closeResults();
     revokeFileReview();
@@ -289,11 +292,13 @@ void Workbench::paintEvent(QPaintEvent* event)
     glass_->shadows(painter, dark_.value_or(false));
 }
 
+/** @brief 只从实际发生变化的承载页或窗口获取外观，布局变动沿用输入区定位。 */
 bool Workbench::eventFilter(QObject* watched, QEvent* event)
 {
     const auto type = event->type();
-    if (watched == appearanceHost_ && type == QEvent::DynamicPropertyChange &&
-        static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName() == "PluginRuntimeReducedTransparency")
+    if ((watched == themeSurface_ && type == QEvent::PaletteChange) ||
+        (watched == appearanceHost_ && type == QEvent::DynamicPropertyChange &&
+         static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName() == "PluginRuntimeReducedTransparency"))
         applyTheme();
     if ((watched == composer_ || watched == column_ || watched == conversation_) &&
         (type == QEvent::Show || type == QEvent::Move || type == QEvent::Resize || type == QEvent::LayoutRequest) &&
@@ -314,8 +319,7 @@ void Workbench::resizeEvent(QResizeEvent* event)
 void Workbench::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
-    appearanceHost_ = window();
-    appearanceHost_->installEventFilter(this);
+    watchAppearance(true);
     applyTheme();
     layoutContent();
     refreshModel();
@@ -324,8 +328,7 @@ void Workbench::showEvent(QShowEvent* event)
 
 void Workbench::hideEvent(QHideEvent* event)
 {
-    if (appearanceHost_) appearanceHost_->removeEventFilter(this);
-    appearanceHost_ = nullptr;
+    watchAppearance(false);
     slide_->stop();
     progress_ = open_ ? 1. : 0.;
     composer_->setGraphicsEffect(nullptr);
@@ -340,15 +343,19 @@ void Workbench::hideEvent(QHideEvent* event)
     QWidget::hideEvent(event);
 }
 
-void Workbench::changeEvent(QEvent* event)
+void Workbench::watchAppearance(bool visible)
 {
-    QWidget::changeEvent(event);
-    if (event->type() == QEvent::PaletteChange && toggle_) applyTheme();
+    if (themeSurface_ && themeSurface_ != appearanceHost_) themeSurface_->removeEventFilter(this);
+    if (appearanceHost_) appearanceHost_->removeEventFilter(this);
+    appearanceHost_ = visible ? window() : nullptr;
+    themeSurface_ = visible ? (parentWidget() ? parentWidget() : this) : nullptr;
+    if (appearanceHost_) appearanceHost_->installEventFilter(this);
+    if (themeSurface_ && themeSurface_ != appearanceHost_) themeSurface_->installEventFilter(this);
 }
 
 void Workbench::applyTheme()
 {
-    const auto surface = parentWidget() ? parentWidget()->palette() : palette();
+    const auto surface = themeSurface_ ? themeSurface_->palette() : palette();
     const bool dark = surface.color(QPalette::Window).lightness() < 128;
     const bool solid = window()->property("PluginRuntimeReducedTransparency").toBool();
     if (dark_ && *dark_ == dark && glass_->solid() == solid) return;

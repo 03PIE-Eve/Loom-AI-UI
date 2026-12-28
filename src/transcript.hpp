@@ -1,3 +1,6 @@
+/** @file transcript.hpp
+ * @brief 会话消息、操作与历史阅读位置的管理入口。
+ */
 #pragma once
 #include <loom_ai/material_preview_session.hpp>
 #include <QScrollArea>
@@ -23,6 +26,7 @@ inline bool hasLiveApproval(const loom_ai::ports::SessionTurn& turn)
 
 class GlassMap;
 
+/** @brief 为每个会话维护消息行及阅读位置，用户定位时优先保留阅读目标。 */
 class Transcript final : public QScrollArea {
 public:
     using Decision = std::function<void(QString, QString, bool)>;
@@ -47,7 +51,12 @@ public:
 private:
     class Turn;
     GlassMap& glass_;
+    /** @brief 以当前视口和消息底端的实际距离判断下一次是否跟随。 */
+    void trackPosition();
+    /** @brief 消息完成布局后回到先前的阅读位置，负数代表底部。 */
     void restore(int position);
+    /** @brief 布局稳定后定位目标，后续切换或搜索自动取消旧定位。 */
+    void revealAfterLayout(QWidget* target, int offset, int margin);
     QString session_;
     QHash<QString, int> positions_;
     bool following_ = true;
